@@ -50,6 +50,9 @@ public:
     PtrDiffType = SignedInt;
     SigAtomicType = SignedInt;
     WCharType = UnsignedShort;
+    // C names get a leading underscore, as in TASKING (and the data
+    // layout's mangling).
+    UserLabelPrefix = "_";
     resetDataLayout();
   }
 

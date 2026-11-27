@@ -15,7 +15,7 @@ int l_align = _Alignof(long);   // CHECK: @l_align = global i16 2
 // CHECK: define{{.*}} i16 @add(i16 noundef %a, i16 noundef %b)
 int add(int a, int b) { return a + b; }
 
-// DEFS: #define _C166 1
+// DEFS: #define _C166 89
 // DEFS: #define __C166__ 1
 // DEFS: #define __INT_MAX__ 32767
 // DEFS: #define __c166__ 1

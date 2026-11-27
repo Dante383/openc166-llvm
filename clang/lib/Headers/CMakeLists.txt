@@ -3,6 +3,9 @@
 # to platform specific lists below.
 set(core_files
   builtins.h
+  c166.h
+  reg167.h
+  regc167cs.h
   endian.h
   float.h
   __float_float.h
