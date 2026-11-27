@@ -8,6 +8,7 @@
 
 #include "C166InstPrinter.h"
 #include "C166CondCode.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/MC/MCAsmInfo.h"
 #include "llvm/MC/MCExpr.h"
 #include "llvm/MC/MCInst.h"
@@ -78,10 +79,15 @@ void C166InstPrinter::printMemOperand(const MCInst *MI, unsigned OpNo,
 void C166InstPrinter::printAbsAddr(const MCInst *MI, unsigned OpNo,
                                    raw_ostream &O) {
   const MCOperand &Op = MI->getOperand(OpNo);
-  if (Op.isImm())
-    O << static_cast<uint16_t>(Op.getImm());
-  else
+  if (!Op.isImm()) {
     MAI.printExpr(O, *Op.getExpr());
+    return;
+  }
+  // A166 hexadecimal: 0E79DH.
+  std::string Hex = utohexstr(static_cast<uint16_t>(Op.getImm()));
+  if (!isDigit(Hex[0]))
+    O << '0';
+  O << Hex << 'H';
 }
 
 void C166InstPrinter::printCondCode(const MCInst *MI, unsigned OpNo,

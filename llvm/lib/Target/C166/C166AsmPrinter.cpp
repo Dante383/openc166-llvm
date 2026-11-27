@@ -13,6 +13,7 @@
 #include "C166.h"
 #include "C166Globals.h"
 #include "C166TargetMachine.h"
+#include "MCTargetDesc/C166CondCode.h"
 #include "MCTargetDesc/C166InstPrinter.h"
 #include "MCTargetDesc/C166TargetStreamer.h"
 #include "TargetInfo/C166TargetInfo.h"
@@ -75,6 +76,7 @@ private:
   void lowerInstruction(const MachineInstr *MI, MCInst &Inst);
   void emit(unsigned Opcode, ArrayRef<MCOperand> Ops);
   bool expandPseudo(const MachineInstr *MI);
+  std::optional<unsigned> flagsAlreadySet(const MachineInstr *MI) const;
   void emitLineMarker(const MachineInstr *MI);
 };
 
@@ -215,16 +217,81 @@ void C166AsmPrinter::emit(unsigned Opcode, ArrayRef<MCOperand> Ops) {
   EmitToStreamer(*OutStreamer, Inst);
 }
 
+/// For BRCC r, #0, cc: the condition to jump on without the CMP, if the
+/// instruction just before set Z and N from r. Only Z and N are known
+/// (an ADD or SUB sets C and V from its own operands), so this works for
+/// = and != 0, and for < 0 and >= 0 as cc_N/cc_NN.
+std::optional<unsigned>
+C166AsmPrinter::flagsAlreadySet(const MachineInstr *MI) const {
+  if (MI->getOpcode() != C166::BRCCri || !MI->getOperand(1).isImm() ||
+      MI->getOperand(1).getImm() != 0)
+    return std::nullopt;
+  std::optional<unsigned> CC;
+  switch (MI->getOperand(2).getImm()) {
+  case C166CC::EQ:
+  case C166CC::NE:
+    CC = MI->getOperand(2).getImm();
+    break;
+  case C166CC::SLT:
+    CC = C166CC::N;
+    break;
+  case C166CC::SGE:
+    CC = C166CC::NN;
+    break;
+  default:
+    return std::nullopt;
+  }
+  const MachineInstr *Prev = MI->getPrevNode();
+  while (Prev && Prev->isDebugInstr())
+    Prev = Prev->getPrevNode();
+  if (!Prev || Prev->getNumExplicitDefs() != 1 || !Prev->getOperand(0).isReg() ||
+      Prev->getOperand(0).getReg() != MI->getOperand(0).getReg())
+    return std::nullopt;
+  switch (Prev->getOpcode()) {
+  // Moves, ALU operations and shifts set Z and N from the value written.
+  case C166::MOVrr: case C166::MOVri: case C166::MOVrm: case C166::MOVra:
+  case C166::MOVBZ: case C166::MOVBS: case C166::MOVBZra: case C166::MOVBSra:
+  case C166::POPU:
+  case C166::ADDrr: case C166::ADDri: case C166::ADDra:
+  case C166::SUBrr: case C166::SUBri: case C166::SUBra:
+  case C166::ANDrr: case C166::ANDri: case C166::ANDra:
+  case C166::ORrr: case C166::ORri: case C166::ORra:
+  case C166::XORrr: case C166::XORri: case C166::XORra:
+  case C166::NEG: case C166::CPL:
+  case C166::SHLrr: case C166::SHLri: case C166::SHRrr: case C166::SHRri:
+  case C166::ASHRrr: case C166::ASHRri:
+  // These end in MOV Rd, MDL or MOV Rd, MDH.
+  case C166::MUL16: case C166::MULHS16: case C166::MULHU16:
+  case C166::SDIV16: case C166::UDIV16: case C166::SREM16: case C166::UREM16:
+    return CC;
+  default:
+    return std::nullopt;
+  }
+}
+
 /// The pseudo instructions that stand for a short sequence, kept whole so
 /// that nothing could come between the parts.
 bool C166AsmPrinter::expandPseudo(const MachineInstr *MI) {
   auto Op = [&](unsigned I) { return lowerOperand(MI->getOperand(I)); };
   switch (MI->getOpcode()) {
   case C166::BRCCrr:
-  case C166::BRCCri:
+  case C166::BRCCri: {
+    // CMP Rn, #0 after an instruction that has just set the flags from Rn
+    // is left out (Z and N already say what CMP would).
+    if (std::optional<unsigned> CC = flagsAlreadySet(MI)) {
+      emit(C166::JMPcc, {MCOperand::createImm(*CC), Op(3)});
+      return true;
+    }
     emit(MI->getOpcode() == C166::BRCCrr ? C166::CMPrr : C166::CMPri,
          {Op(0), Op(1)});
     emit(C166::JMPcc, {Op(2), Op(3)});
+    return true;
+  }
+  case C166::MOVBZrpi:
+  case C166::MOVBSrpi:
+    emit(C166::MOVBrpi, {Op(0), Op(1), Op(2)});
+    emit(MI->getOpcode() == C166::MOVBZrpi ? C166::MOVBZ : C166::MOVBS,
+         {Op(0), Op(0)});
     return true;
   case C166::BITLD:
     emit(C166::MOVri, {Op(0), MCOperand::createImm(0)});

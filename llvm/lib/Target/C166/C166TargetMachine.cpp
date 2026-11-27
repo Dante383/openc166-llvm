@@ -72,6 +72,9 @@ public:
     addPass(createC166ISelDag(getC166TargetMachine(), getOptLevel()));
     return false;
   }
+
+  // JB/JNB reach only about 256 bytes.
+  void addPreEmitPass() override { addPass(&BranchRelaxationPassID); }
 };
 
 } // namespace

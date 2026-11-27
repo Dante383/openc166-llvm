@@ -26,6 +26,8 @@ enum CondCode {
   SLE,
   SGT,
   SGE,
+  N,  // negative: after an instruction that set the flags from a value
+  NN, // not negative
 };
 
 inline const char *name(unsigned CC) {
@@ -40,6 +42,8 @@ inline const char *name(unsigned CC) {
   case SLE: return "cc_SLE";
   case SGT: return "cc_SGT";
   case SGE: return "cc_SGE";
+  case N:   return "cc_N";
+  case NN:  return "cc_NN";
   }
   llvm_unreachable("unknown condition code");
 }
@@ -56,6 +60,8 @@ inline CondCode reverse(unsigned CC) {
   case SLE: return SGT;
   case SGT: return SLE;
   case SGE: return SLT;
+  case N:   return NN;
+  case NN:  return N;
   }
   llvm_unreachable("unknown condition code");
 }

@@ -77,10 +77,20 @@ void C166InstrInfo::loadRegFromStackSlot(
 }
 
 static bool isCondBranch(unsigned Opc) {
-  return Opc == C166::BRCCrr || Opc == C166::BRCCri;
+  switch (Opc) {
+  case C166::BRCCrr:
+  case C166::BRCCri:
+  case C166::JBb:
+  case C166::JNBb:
+  case C166::JBr:
+  case C166::JNBr:
+    return true;
+  default:
+    return false;
+  }
 }
 
-// Cond is {opcode, condition, lhs, rhs}.
+// Cond is {opcode, the branch's operands except the destination}.
 bool C166InstrInfo::analyzeBranch(MachineBasicBlock &MBB,
                                   MachineBasicBlock *&TBB,
                                   MachineBasicBlock *&FBB,
@@ -116,15 +126,14 @@ bool C166InstrInfo::analyzeBranch(MachineBasicBlock &MBB,
       continue;
     }
 
-    assert(isCondBranch(I->getOpcode()) && "unknown branch");
-    if (!Cond.empty())
+    if (!isCondBranch(I->getOpcode()) || !Cond.empty())
       return true;
     FBB = TBB;
-    TBB = I->getOperand(3).getMBB();
+    unsigned N = I->getNumExplicitOperands();
+    TBB = I->getOperand(N - 1).getMBB();
     Cond.push_back(MachineOperand::CreateImm(I->getOpcode()));
-    Cond.push_back(I->getOperand(2));
-    Cond.push_back(I->getOperand(0));
-    Cond.push_back(I->getOperand(1));
+    for (unsigned Op = 0; Op + 1 < N; ++Op)
+      Cond.push_back(I->getOperand(Op));
   }
   return false;
 }
@@ -136,34 +145,39 @@ unsigned C166InstrInfo::insertBranch(MachineBasicBlock &MBB,
                                      const DebugLoc &DL,
                                      int *BytesAdded) const {
   assert(TBB && "insertBranch must not be told to insert a fallthrough");
-  if (BytesAdded)
-    *BytesAdded = 0;
+  unsigned Count = 0, Bytes = 0;
   if (Cond.empty()) {
     BuildMI(&MBB, DL, get(C166::JMP)).addMBB(TBB);
-    if (BytesAdded)
-      *BytesAdded = 4;
-    return 1;
+    Count = 1;
+  } else {
+    MachineInstrBuilder MIB = BuildMI(&MBB, DL, get(Cond[0].getImm()));
+    for (const MachineOperand &Op : Cond.drop_front()) {
+      if (Op.isReg())
+        MIB.addReg(Op.getReg());
+      else
+        MIB.add(Op);
+    }
+    MIB.addMBB(TBB);
+    Count = 1;
+    if (FBB) {
+      BuildMI(&MBB, DL, get(C166::JMP)).addMBB(FBB);
+      ++Count;
+    }
   }
-  MachineInstrBuilder MIB = BuildMI(&MBB, DL, get(Cond[0].getImm()))
-                                .addReg(Cond[2].getReg());
-  if (Cond[3].isReg())
-    MIB.addReg(Cond[3].getReg());
-  else
-    MIB.addImm(Cond[3].getImm());
-  MIB.addImm(Cond[1].getImm()).addMBB(TBB);
-  unsigned Count = 1;
-  if (FBB) {
-    BuildMI(&MBB, DL, get(C166::JMP)).addMBB(FBB);
-    ++Count;
+  for (MachineInstr &MI : llvm::reverse(MBB.terminators())) {
+    if (Count == 0)
+      break;
+    Bytes += getInstSizeInBytes(MI);
+    --Count;
   }
   if (BytesAdded)
-    *BytesAdded = Count == 1 ? 8 : 12;
-  return Count;
+    *BytesAdded = Bytes;
+  return Cond.empty() ? 1 : (FBB ? 2 : 1);
 }
 
 unsigned C166InstrInfo::removeBranch(MachineBasicBlock &MBB,
                                      int *BytesRemoved) const {
-  unsigned Count = 0;
+  unsigned Count = 0, Bytes = 0;
   MachineBasicBlock::iterator I = MBB.end();
   while (I != MBB.begin()) {
     --I;
@@ -171,17 +185,91 @@ unsigned C166InstrInfo::removeBranch(MachineBasicBlock &MBB,
       continue;
     if (I->getOpcode() != C166::JMP && !isCondBranch(I->getOpcode()))
       break;
+    Bytes += getInstSizeInBytes(*I);
     I->eraseFromParent();
     I = MBB.end();
     ++Count;
   }
   if (BytesRemoved)
-    *BytesRemoved = Count * 8;
+    *BytesRemoved = Bytes;
   return Count;
 }
 
 bool C166InstrInfo::reverseBranchCondition(
     SmallVectorImpl<MachineOperand> &Cond) const {
-  Cond[1].setImm(C166CC::reverse(Cond[1].getImm()));
-  return false;
+  switch (Cond[0].getImm()) {
+  case C166::BRCCrr:
+  case C166::BRCCri:
+    Cond[3].setImm(C166CC::reverse(Cond[3].getImm()));
+    return false;
+  case C166::JBb:
+    Cond[0].setImm(C166::JNBb);
+    return false;
+  case C166::JNBb:
+    Cond[0].setImm(C166::JBb);
+    return false;
+  case C166::JBr:
+    Cond[0].setImm(C166::JNBr);
+    return false;
+  case C166::JNBr:
+    Cond[0].setImm(C166::JBr);
+    return false;
+  }
+  return true;
+}
+
+// Upper bounds: generic JMP and CALL may become the short forms.
+unsigned C166InstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
+  switch (MI.getOpcode()) {
+  case TargetOpcode::INLINEASM:
+  case TargetOpcode::INLINEASM_BR: {
+    const MachineFunction &MF = *MI.getMF();
+    return getInlineAsmLength(MI.getOperand(0).getSymbolName(),
+                              MF.getTarget().getMCAsmInfo());
+  }
+  case C166::BRCCrr:
+    return 2 + 4;
+  case C166::BRCCri:
+    return 4 + 4;
+  case C166::MUL16:
+  case C166::MULHS16:
+  case C166::MULHU16:
+    return 2 + 4;
+  case C166::SDIV16:
+  case C166::UDIV16:
+  case C166::SREM16:
+  case C166::UREM16:
+    return 4 + 2 + 4;
+  case C166::ADD32:
+  case C166::SUB32:
+    return 2 + 2;
+  case C166::BITLD:
+    return 4 + 4;
+  case C166::MOVBZrpi:
+  case C166::MOVBSrpi:
+    return 2 + 2;
+  default:
+    return get(MI.getOpcode()).getSize();
+  }
+}
+
+bool C166InstrInfo::isBranchOffsetInRange(unsigned BranchOpc,
+                                          int64_t BrOffset) const {
+  switch (BranchOpc) {
+  case C166::JBb:
+  case C166::JNBb:
+  case C166::JBr:
+  case C166::JNBr:
+    // A signed 8-bit word offset from the next instruction, 4 bytes on;
+    // a little margin for the estimate.
+    return BrOffset - 4 >= -250 && BrOffset - 4 <= 250;
+  default:
+    // CMP + generic JMP: openc166 picks the form that reaches.
+    return true;
+  }
+}
+
+MachineBasicBlock *
+C166InstrInfo::getBranchDestBlock(const MachineInstr &MI) const {
+  return MI.getOperand(MI.getNumExplicitOperands() - 1).getMBB();
 }

@@ -157,6 +157,10 @@ C166TargetLowering::C166TargetLowering(const TargetMachine &TM,
   setOperationAction(ISD::STACKSAVE, MVT::Other, Expand);
   setOperationAction(ISD::STACKRESTORE, MVT::Other, Expand);
 
+  // MOV Rd, [Rs+] and MOVB Rb, [Rs+].
+  setIndexedLoadAction(ISD::POST_INC, MVT::i16, Legal);
+  setIndexedLoadAction(ISD::POST_INC, MVT::i8, Legal);
+
   // 32-bit add/subtract become ADD32/SUB32 (ADD+ADDC, SUB+SUBC).
   setOperationAction(ISD::ADD, MVT::i32, Custom);
   setOperationAction(ISD::SUB, MVT::i32, Custom);
@@ -497,6 +501,26 @@ C166TargetLowering::LowerReturn(SDValue Chain, CallingConv::ID CallConv,
   return DAG.getNode(C166ISD::RET, DL, MVT::Other, RetOps);
 }
 
+/// A load followed by "pointer += size of what was read" is a load with
+/// post-increment.
+bool C166TargetLowering::getPostIndexedAddressParts(
+    SDNode *N, SDNode *Op, SDValue &Base, SDValue &Offset,
+    ISD::MemIndexedMode &AM, SelectionDAG &DAG) const {
+  auto *LD = dyn_cast<LoadSDNode>(N);
+  if (!LD || Op->getOpcode() != ISD::ADD)
+    return false;
+  EVT VT = LD->getMemoryVT();
+  if (VT != MVT::i8 && VT != MVT::i16)
+    return false;
+  auto *C = dyn_cast<ConstantSDNode>(Op->getOperand(1));
+  if (!C || C->getSExtValue() != (int64_t)VT.getStoreSize())
+    return false;
+  Base = Op->getOperand(0);
+  Offset = Op->getOperand(1);
+  AM = ISD::POST_INC;
+  return true;
+}
+
 std::pair<unsigned, const TargetRegisterClass *>
 C166TargetLowering::getRegForInlineAsmConstraint(const TargetRegisterInfo *TRI,
                                                  StringRef Constraint,
@@ -540,7 +564,8 @@ MachineBasicBlock *
 C166TargetLowering::EmitInstrWithCustomInserter(MachineInstr &MI,
                                                 MachineBasicBlock *MBB) const {
   unsigned Opc = MI.getOpcode();
-  assert((Opc == C166::SELECTrr || Opc == C166::SELECTri) &&
+  assert((Opc == C166::SELECTrr || Opc == C166::SELECTri ||
+          Opc == C166::SELECTjb || Opc == C166::SELECTjnb) &&
          "unexpected instruction with a custom inserter");
   const TargetInstrInfo &TII = *Subtarget.getInstrInfo();
   DebugLoc DL = MI.getDebugLoc();
@@ -560,12 +585,19 @@ C166TargetLowering::EmitInstrWithCustomInserter(MachineInstr &MI,
   MBB->addSuccessor(SinkMBB);
   FalseMBB->addSuccessor(SinkMBB);
 
-  unsigned BrOpc = Opc == C166::SELECTrr ? C166::BRCCrr : C166::BRCCri;
-  BuildMI(MBB, DL, TII.get(BrOpc))
-      .add(MI.getOperand(3))
-      .add(MI.getOperand(4))
-      .add(MI.getOperand(5))
-      .addMBB(SinkMBB);
+  if (Opc == C166::SELECTjb || Opc == C166::SELECTjnb) {
+    BuildMI(MBB, DL, TII.get(Opc == C166::SELECTjb ? C166::JBr : C166::JNBr))
+        .add(MI.getOperand(3))
+        .add(MI.getOperand(4))
+        .addMBB(SinkMBB);
+  } else {
+    unsigned BrOpc = Opc == C166::SELECTrr ? C166::BRCCrr : C166::BRCCri;
+    BuildMI(MBB, DL, TII.get(BrOpc))
+        .add(MI.getOperand(3))
+        .add(MI.getOperand(4))
+        .add(MI.getOperand(5))
+        .addMBB(SinkMBB);
+  }
 
   BuildMI(*SinkMBB, SinkMBB->begin(), DL, TII.get(C166::PHI),
           MI.getOperand(0).getReg())

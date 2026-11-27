@@ -29,9 +29,25 @@ inline StringRef sectionOf(const GlobalValue *GV) {
   return "";
 }
 
-/// _sfr, _esfr, _xsfr: a register used by its A166 name.
+/// _sfr, _esfr, _xsfr: a register used by its A166 name. The register
+/// header marks the bit-addressable ones (.c166.sfrba).
 inline bool isSFR(const GlobalValue *GV) {
-  return sectionOf(GV) == ".c166.sfr";
+  StringRef Sec = sectionOf(GV);
+  return Sec == ".c166.sfr" || Sec == ".c166.sfrba";
+}
+
+/// A word whose bits BSET, BCLR and BMOVN can address: a bit-addressable
+/// SFR or a _bitword variable.
+inline bool isBitAddressable(const GlobalValue *GV) {
+  StringRef Sec = sectionOf(GV);
+  return Sec == ".c166.sfrba" || Sec == ".c166.bitword";
+}
+
+/// The same for a fixed address: the bit-addressable RAM and the
+/// bit-addressable parts of the SFR and ESFR areas.
+inline bool isBitAddressable(uint64_t A) {
+  return (A >= 0xFD00 && A < 0xFE00) || (A >= 0xFF00 && A < 0xFFE0) ||
+         (A >= 0xF100 && A < 0xF1E0);
 }
 
 /// _sfrbit, or a bit from _atbit(): used by its A166 name (IEN, P2.3).

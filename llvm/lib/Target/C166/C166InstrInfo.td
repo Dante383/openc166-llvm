@@ -89,6 +89,13 @@ def cccode : Operand<i16> {
 
 def addr : ComplexPattern<iPTR, 2, "SelectAddr", [frameindex], []>;
 
+// A bit used by its A166 name (IEN, P2.3): _sfrbit and _atbit()
+// declarations, recognised by isBitGlobal (C166Globals.h).
+def bitglobal : PatLeaf<(tglobaladdr), [{
+  return isBitGlobal(cast<GlobalAddressSDNode>(N)->getGlobal());
+}]>;
+def bitsym : Operand<i16>;
+
 //===----------------------------------------------------------------------===//
 // Instruction classes
 //===----------------------------------------------------------------------===//
@@ -164,6 +171,12 @@ def MOVBar : C166Inst<4, (outs), (ins absaddr:$addr, GPRLlo:$rs),
 
 def MOVBZ : C166Inst<2, (outs GPR:$rd), (ins GPRLlo:$rs), "MOVBZ\t$rd, $rs",
                      []>;
+let mayLoad = 1 in {
+def MOVBZra : C166Inst<4, (outs GPR:$rd), (ins absaddr:$addr),
+                       "MOVBZ\t$rd, $addr", []>;
+def MOVBSra : C166Inst<4, (outs GPR:$rd), (ins absaddr:$addr),
+                       "MOVBS\t$rd, $addr", []>;
+}
 def MOVBS : C166Inst<2, (outs GPR:$rd), (ins GPRLlo:$rs), "MOVBS\t$rd, $rs",
                      []>;
 
@@ -176,6 +189,18 @@ def POPU  : C166Inst<2, (outs GPR:$rd), (ins), "MOV\t$rd, [R0+]", []>;
 }
 } // Defs = [PSW]
 
+// Loads that step the pointer on: MOV Rd, [Rs+] and MOVB Rb, [Rs+] (the
+// pointer grows by the size read). Selected in C++ (post-increment loads
+// are not TableGen patterns).
+let mayLoad = 1, Defs = [PSW], Constraints = "$base = $wb" in {
+def MOVrpi  : C166Inst<2, (outs GPR:$rd, GPR:$wb), (ins GPR:$base),
+                       "MOV\t$rd, [$base+]", []>;
+def MOVBrpi : C166Inst<2, (outs GPRLlo:$rd, GPR:$wb), (ins GPR:$base),
+                       "MOVB\t$rd, [$base+]", []>;
+// MOVB Rb, [Rs+] then MOVBZ/MOVBS Rd, Rb, printed as two instructions.
+def MOVBZrpi : C166Pseudo<(outs GPRL:$rd, GPR:$wb), (ins GPR:$base), "", []>;
+def MOVBSrpi : C166Pseudo<(outs GPRL:$rd, GPR:$wb), (ins GPR:$base), "", []>;
+}
 // Byte loads and stores: i8 is not a legal type, so these come as
 // extending loads and truncating stores of i16. The byte instructions use
 // the low half of a word register in R0..R7.
@@ -191,8 +216,8 @@ multiclass AbsAccess<dag a, dag op> {
   def : Pat<(i16 (load a)), !setdagop(op, MOVra)>;
   def : Pat<(store GPR:$v, a), !con(!setdagop(op, MOVar), (MOVar GPR:$v))>;
   def : Pat<(i16 (extloadi8 a)), !setdagop(op, MOVBra)>;
-  def : Pat<(i16 (zextloadi8 a)), (MOVBZ !setdagop(op, MOVBra))>;
-  def : Pat<(i16 (sextloadi8 a)), (MOVBS !setdagop(op, MOVBra))>;
+  def : Pat<(i16 (zextloadi8 a)), !setdagop(op, MOVBZra)>;
+  def : Pat<(i16 (sextloadi8 a)), !setdagop(op, MOVBSra)>;
   def : Pat<(truncstorei8 GPR:$v, a),
             !con(!setdagop(op, MOVBar), (MOVBar GPR:$v))>;
 }
@@ -215,6 +240,10 @@ def : Pat<(C166Wrapper tjumptable:$j),    (MOVri tjumptable:$j)>;
 
 multiclass ALU<string mnemonic, SDNode node, bit commutable> {
   let Constraints = "$src = $rd", Defs = [PSW] in {
+    // Rd := Rd op mem, for a global or a fixed address.
+    let mayLoad = 1 in
+    def ra : C166Inst<4, (outs GPR:$rd), (ins GPR:$src, absaddr:$addr),
+                      !strconcat(mnemonic, "\t$rd, $addr"), []>;
     let isCommutable = commutable in
     def rr : C166Inst<2, (outs GPR:$rd), (ins GPR:$src, GPR:$rs),
                       !strconcat(mnemonic, "\t$rd, $rs"),
@@ -239,6 +268,25 @@ defm XOR : ALU<"XOR", xor, 1>;
 
 let AddedComplexity = 1 in
 def : Pat<(add GPR:$a, negimm:$n), (SUBri GPR:$a, (NegImm $n))>;
+
+// A load from a global or a fixed address folded into the ALU instruction.
+multiclass ALUMem<SDNode node, Instruction inst, bit commutable> {
+  let AddedComplexity = 12 in {
+    def : Pat<(node GPR:$a, (i16 (load (C166Wrapper tglobaladdr:$g)))),
+              (inst GPR:$a, tglobaladdr:$g)>;
+    def : Pat<(node GPR:$a, (i16 (load (i16 imm:$m)))), (inst GPR:$a, imm:$m)>;
+    if commutable then {
+      def : Pat<(node (i16 (load (C166Wrapper tglobaladdr:$g))), GPR:$a),
+                (inst GPR:$a, tglobaladdr:$g)>;
+      def : Pat<(node (i16 (load (i16 imm:$m))), GPR:$a), (inst GPR:$a, imm:$m)>;
+    }
+  }
+}
+defm : ALUMem<add, ADDra, 1>;
+defm : ALUMem<sub, SUBra, 0>;
+defm : ALUMem<and, ANDra, 1>;
+defm : ALUMem<or,  ORra,  1>;
+defm : ALUMem<xor, XORra, 1>;
 
 let Constraints = "$src = $rd", Defs = [PSW] in {
 def NEG : C166Inst<2, (outs GPR:$rd), (ins GPR:$src), "NEG\t$rd",
@@ -283,6 +331,24 @@ def SUB32 : C166Pseudo<(outs GPR:$lo, GPR:$hi),
                        [(set GPR:$lo, GPR:$hi,
                              (C166sub32 GPR:$alo, GPR:$ahi, GPR:$blo,
                                         GPR:$bhi))]>;
+}
+
+// Read-modify-write on memory: mem := mem op Rs, and bits of bit-addressable
+// memory. Selected in C++ (C166DAGToDAGISel::tryRMW), since a load and a
+// store fused into one instruction are not a TableGen pattern.
+let mayLoad = 1, mayStore = 1, Defs = [PSW] in {
+foreach op = ["ADD", "SUB", "AND", "OR", "XOR"] in {
+  def op#"mr"  : C166Inst<4, (outs), (ins absaddr:$addr, GPR:$rs),
+                          op#"\t$addr, $rs", []>;
+  def op#"Bmr" : C166Inst<4, (outs), (ins absaddr:$addr, GPRLlo:$rs),
+                          op#"B\t$addr, $rs", []>;
+}
+def BSETa  : C166Inst<2, (outs), (ins absaddr:$addr, imm16:$n),
+                      "BSET\t$addr.$n", []>;
+def BCLRa  : C166Inst<2, (outs), (ins absaddr:$addr, imm16:$n),
+                      "BCLR\t$addr.$n", []>;
+def BMOVNa : C166Inst<4, (outs), (ins absaddr:$addr, imm16:$n),
+                      "BMOVN\t$addr.$n, $addr.$n", []>;
 }
 
 //===----------------------------------------------------------------------===//
@@ -349,6 +415,70 @@ def JMPI : C166Inst<2, (outs), (ins GPR:$rs), "JMPI\tcc_UC, [$rs]",
                     [(brind GPR:$rs)]>;
 }
 
+// Jumps on a bit: JB/JNB, relative only (about +-256 bytes); the branch
+// relaxation pass turns one that cannot reach into the opposite jump over a
+// JMP. Bits of SFRs and _atbit() names, and bits of registers (R5.0).
+let isBranch = 1, isTerminator = 1 in {
+def JBb  : C166Inst<4, (outs), (ins bitsym:$bit, brtarget:$dst),
+                    "JB\t$bit, $dst", []>;
+def JNBb : C166Inst<4, (outs), (ins bitsym:$bit, brtarget:$dst),
+                    "JNB\t$bit, $dst", []>;
+def JBr  : C166Inst<4, (outs), (ins GPR:$r, imm16:$n, brtarget:$dst),
+                    "JB\t$r.$n, $dst", []>;
+def JNBr : C166Inst<4, (outs), (ins GPR:$r, imm16:$n, brtarget:$dst),
+                    "JNB\t$r.$n, $dst", []>;
+}
+
+def ccEQ  : PatLeaf<(timm), [{ return N->getZExtValue() == C166CC::EQ; }]>;
+def ccNE  : PatLeaf<(timm), [{ return N->getZExtValue() == C166CC::NE; }]>;
+def ccSLT : PatLeaf<(timm), [{ return N->getZExtValue() == C166CC::SLT; }]>;
+def ccSGE : PatLeaf<(timm), [{ return N->getZExtValue() == C166CC::SGE; }]>;
+def ccSGT : PatLeaf<(timm), [{ return N->getZExtValue() == C166CC::SGT; }]>;
+def ccSLE : PatLeaf<(timm), [{ return N->getZExtValue() == C166CC::SLE; }]>;
+
+// The number of the single set bit of a mask, and of the single clear bit.
+def BitNum : SDNodeXForm<imm, [{
+  return CurDAG->getTargetConstant(llvm::countr_zero(N->getZExtValue()),
+                                   SDLoc(N), MVT::i16);
+}]>;
+def singlebit : ImmLeaf<i16, [{ return isPowerOf2_32(Imm & 0xFFFF); }], BitNum>;
+
+let AddedComplexity = 30 in {
+foreach ld = [zextloadi8, extloadi8] in {
+  defvar b = (i16 (ld (C166Wrapper bitglobal:$g)));
+  def : Pat<(C166brcc b, 0, ccNE, bb:$d), (JBb tglobaladdr:$g, bb:$d)>;
+  def : Pat<(C166brcc b, 0, ccEQ, bb:$d), (JNBb tglobaladdr:$g, bb:$d)>;
+  def : Pat<(C166brcc b, 1, ccEQ, bb:$d), (JBb tglobaladdr:$g, bb:$d)>;
+  def : Pat<(C166brcc b, 1, ccNE, bb:$d), (JNBb tglobaladdr:$g, bb:$d)>;
+  def : Pat<(C166brcc (and b, 1), 0, ccNE, bb:$d), (JBb tglobaladdr:$g, bb:$d)>;
+  def : Pat<(C166brcc (and b, 1), 0, ccEQ, bb:$d), (JNBb tglobaladdr:$g, bb:$d)>;
+}
+def : Pat<(C166brcc (and GPR:$r, singlebit:$m), 0, ccNE, bb:$d),
+          (JBr GPR:$r, (BitNum $m), bb:$d)>;
+def : Pat<(C166brcc (and GPR:$r, singlebit:$m), 0, ccEQ, bb:$d),
+          (JNBr GPR:$r, (BitNum $m), bb:$d)>;
+// A select on a register bit: the diamond gets a JB/JNB (custom inserter).
+let usesCustomInserter = 1 in {
+def SELECTjb  : C166Pseudo<(outs GPR:$rd),
+                           (ins GPR:$t, GPR:$f, GPR:$r, imm16:$n), "", []>;
+def SELECTjnb : C166Pseudo<(outs GPR:$rd),
+                           (ins GPR:$t, GPR:$f, GPR:$r, imm16:$n), "", []>;
+}
+def : Pat<(C166selectcc GPR:$t, GPR:$f, (and GPR:$r, singlebit:$m), 0, ccNE),
+          (SELECTjb GPR:$t, GPR:$f, GPR:$r, (BitNum $m))>;
+def : Pat<(C166selectcc GPR:$t, GPR:$f, (and GPR:$r, singlebit:$m), 0, ccEQ),
+          (SELECTjnb GPR:$t, GPR:$f, GPR:$r, (BitNum $m))>;
+def : Pat<(C166selectcc GPR:$t, GPR:$f, GPR:$r, 0, ccSLT),
+          (SELECTjb GPR:$t, GPR:$f, GPR:$r, 15)>;
+def : Pat<(C166selectcc GPR:$t, GPR:$f, GPR:$r, -1, ccSGT),
+          (SELECTjnb GPR:$t, GPR:$f, GPR:$r, 15)>;
+// Sign tests are tests of bit 15.
+def : Pat<(C166brcc GPR:$r, 0, ccSLT, bb:$d), (JBr GPR:$r, 15, bb:$d)>;
+def : Pat<(C166brcc GPR:$r, -1, ccSLE, bb:$d), (JBr GPR:$r, 15, bb:$d)>;
+def : Pat<(C166brcc GPR:$r, 0, ccSGE, bb:$d), (JNBr GPR:$r, 15, bb:$d)>;
+def : Pat<(C166brcc GPR:$r, -1, ccSGT, bb:$d), (JNBr GPR:$r, 15, bb:$d)>;
+}
+
 let usesCustomInserter = 1, Defs = [PSW] in {
 def SELECTrr : C166Pseudo<(outs GPR:$rd),
                           (ins GPR:$t, GPR:$f, GPR:$a, GPR:$b, cccode:$cc), "",
@@ -395,10 +525,6 @@ def RESTOREMD : C166Inst<6, (outs), (ins),
 // back end recognises (C166ISelDAGToDAG.cpp, isBitGlobal).
 //===----------------------------------------------------------------------===//
 
-def bitglobal : PatLeaf<(tglobaladdr), [{
-  return isBitGlobal(cast<GlobalAddressSDNode>(N)->getGlobal());
-}]>;
-def bitsym : Operand<i16>;
 
 let Defs = [PSW] in {
 let mayLoad = 1 in

@@ -25,11 +25,12 @@ define i16 @umin(i16 %a, i16 %b) {
 
 ; CHECK-LABEL: _loop:
 ; CHECK:       CMP R13, #0
-; CHECK-NEXT:  JMP cc_EQ, ?LBB2_1
-; CHECK:       ?LBB2_3:
-; CHECK:       SUB R13, #1
-; CHECK:       CMP R13, #0
-; CHECK-NEXT:  JMP cc_NE, ?LBB2_3
+; CHECK-NEXT:  JMP cc_EQ, ?LBB2_4
+; CHECK:       ?LBB2_2:
+; CHECK:       MOV R5, [R12+]
+; CHECK-NEXT:  ADD R4, R5
+; CHECK-NEXT:  SUB R13, #1
+; CHECK-NEXT:  JMP cc_NE, ?LBB2_2
 define i16 @loop(ptr %p, i16 %n) {
 entry:
   %z = icmp eq i16 %n, 0

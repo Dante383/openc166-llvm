@@ -8,6 +8,7 @@
 
 #include "C166.h"
 #include "C166Globals.h"
+#include "MCTargetDesc/C166CondCode.h"
 #include "C166SelectionDAGInfo.h"
 #include "C166TargetMachine.h"
 #include "llvm/CodeGen/SelectionDAGISel.h"
@@ -30,6 +31,7 @@ public:
   void Select(SDNode *N) override;
 
   bool SelectAddr(SDValue Addr, SDValue &Base, SDValue &Offset);
+  bool tryRMW(StoreSDNode *St);
 
 #include "C166GenDAGISel.inc"
 };
@@ -58,7 +60,127 @@ void C166DAGToDAGISel::Select(SDNode *N) {
     N->setNodeId(-1);
     return;
   }
+  if (auto *St = dyn_cast<StoreSDNode>(N))
+    if (tryRMW(St))
+      return;
+  if (auto *LD = dyn_cast<LoadSDNode>(N))
+    if (LD->getAddressingMode() == ISD::POST_INC) {
+      unsigned Opc;
+      if (LD->getMemoryVT() == MVT::i16)
+        Opc = C166::MOVrpi;
+      else if (LD->getExtensionType() == ISD::ZEXTLOAD)
+        Opc = C166::MOVBZrpi;
+      else if (LD->getExtensionType() == ISD::SEXTLOAD)
+        Opc = C166::MOVBSrpi;
+      else
+        Opc = C166::MOVBrpi;
+      MachineSDNode *New = CurDAG->getMachineNode(
+          Opc, SDLoc(N), MVT::i16, MVT::i16, MVT::Other,
+          {LD->getBasePtr(), LD->getChain()});
+      CurDAG->setNodeMemRefs(New, {LD->getMemOperand()});
+      ReplaceNode(N, New);
+      return;
+    }
   SelectCode(N);
+}
+
+/// A direct address: a global (not a bit name) or a constant.
+static bool directAddress(SDValue Ptr, SelectionDAG &DAG, SDValue &Op,
+                          bool &BitAddressable) {
+  if (Ptr.getOpcode() == C166ISD::WRAPPER) {
+    auto *GA = dyn_cast<GlobalAddressSDNode>(Ptr.getOperand(0));
+    if (!GA || C166::isBit(GA->getGlobal()))
+      return false;
+    Op = Ptr.getOperand(0);
+    BitAddressable = GA->getOffset() == 0 &&
+                     C166::isBitAddressable(GA->getGlobal());
+    return true;
+  }
+  if (auto *C = dyn_cast<ConstantSDNode>(Ptr)) {
+    uint64_t A = C->getZExtValue();
+    Op = DAG.getTargetConstant(A, SDLoc(Ptr), MVT::i16);
+    BitAddressable = (A & 1) == 0 && C166::isBitAddressable(A);
+    return true;
+  }
+  return false;
+}
+
+/// store (op (load A), x), A  ->  OP A, x  (ADD, SUB, AND, OR, XOR, words and
+/// bytes), and on a bit-addressable word with a one-bit mask:
+///   A | bit -> BSET A.n,  A & ~bit -> BCLR A.n,  A ^ bit -> BMOVN A.n, A.n
+bool C166DAGToDAGISel::tryRMW(StoreSDNode *St) {
+  if (St->isIndexed())
+    return false;
+  EVT MemVT = St->getMemoryVT();
+  bool Byte = MemVT == MVT::i8;
+  if (MemVT != MVT::i16 && !Byte)
+    return false;
+  SDValue Val = St->getValue();
+  unsigned Opc = Val.getOpcode();
+  if (Opc != ISD::ADD && Opc != ISD::SUB && Opc != ISD::AND &&
+      Opc != ISD::OR && Opc != ISD::XOR)
+    return false;
+  if (!Val.hasOneUse())
+    return false;
+  SDValue Ptr = St->getBasePtr();
+  SDValue AddrOp;
+  bool BitAddressable = false;
+  if (!directAddress(Ptr, *CurDAG, AddrOp, BitAddressable))
+    return false;
+
+  for (unsigned I = 0; I != 2; ++I) {
+    if (I == 1 && Opc == ISD::SUB)
+      break;
+    auto *Ld = dyn_cast<LoadSDNode>(Val.getOperand(I));
+    if (!Ld || Ld->isIndexed() || Ld->getBasePtr() != Ptr ||
+        Ld->getMemoryVT() != MemVT || !Val.getOperand(I).hasOneUse() ||
+        St->getChain() != SDValue(Ld, 1))
+      continue;
+    SDValue Other = Val.getOperand(1 - I);
+    SDLoc DL(St);
+
+    unsigned NewOpc = 0;
+    SmallVector<SDValue, 3> Ops{AddrOp};
+    if (!Byte && BitAddressable) {
+      if (auto *C = dyn_cast<ConstantSDNode>(Other)) {
+        uint16_t M = C->getZExtValue();
+        unsigned Bit = 0;
+        if (Opc == ISD::OR && isPowerOf2_32(M)) {
+          NewOpc = C166::BSETa;
+          Bit = countr_zero(M);
+        } else if (Opc == ISD::AND && isPowerOf2_32(uint16_t(~M))) {
+          NewOpc = C166::BCLRa;
+          Bit = countr_zero(uint16_t(~M));
+        } else if (Opc == ISD::XOR && isPowerOf2_32(M)) {
+          NewOpc = C166::BMOVNa;
+          Bit = countr_zero(M);
+        }
+        if (NewOpc)
+          Ops.push_back(CurDAG->getTargetConstant(Bit, DL, MVT::i16));
+      }
+    }
+    if (!NewOpc) {
+      static const unsigned Word[] = {C166::ADDmr, C166::SUBmr, C166::ANDmr,
+                                      C166::ORmr, C166::XORmr};
+      static const unsigned Bytes[] = {C166::ADDBmr, C166::SUBBmr,
+                                       C166::ANDBmr, C166::ORBmr,
+                                       C166::XORBmr};
+      unsigned K = Opc == ISD::ADD   ? 0
+                   : Opc == ISD::SUB ? 1
+                   : Opc == ISD::AND ? 2
+                   : Opc == ISD::OR  ? 3
+                                     : 4;
+      NewOpc = Byte ? Bytes[K] : Word[K];
+      Ops.push_back(Other);
+    }
+    Ops.push_back(Ld->getChain());
+    MachineSDNode *New = CurDAG->getMachineNode(NewOpc, DL, MVT::Other, Ops);
+    CurDAG->setNodeMemRefs(New, {St->getMemOperand(), Ld->getMemOperand()});
+    ReplaceUses(SDValue(St, 0), SDValue(New, 0));
+    CurDAG->RemoveDeadNode(St);
+    return true;
+  }
+  return false;
 }
 
 /// [Rw+#data16]: a register (or a stack object) plus a constant or a
@@ -82,7 +204,8 @@ bool C166DAGToDAGISel::SelectAddr(SDValue Addr, SDValue &Base,
       Base = CurDAG->getTargetFrameIndex(FIN->getIndex(), MVT::i16);
     else
       Base = B;
-    Offset = CurDAG->getTargetConstant(C->getSExtValue(), DL, MVT::i16);
+    // A 16-bit offset; [Rw+#0FFFFH] is Rw - 1.
+    Offset = CurDAG->getTargetConstant(C->getZExtValue(), DL, MVT::i16);
     return true;
   }
   if (Addr.getOpcode() == ISD::ADD) {
