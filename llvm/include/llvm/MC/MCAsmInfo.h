@@ -22,7 +22,9 @@
 #include "llvm/ADT/StringRef.h"
 #include "llvm/MC/MCDirectives.h"
 #include "llvm/MC/MCTargetOptions.h"
+#include "llvm/Support/Alignment.h"
 #include "llvm/Support/Compiler.h"
+#include <optional>
 #include <vector>
 
 namespace llvm {
@@ -505,6 +507,15 @@ public:
 
   virtual void printSwitchToSection(const MCSection &, uint32_t Subsection,
                                     const Triple &, raw_ostream &) const {}
+
+  /// Print an alignment directive in the target's own syntax, for assemblers
+  /// that do not understand .p2align. Return false to use the default.
+  virtual bool printAlignmentDirective(raw_ostream &OS, Align Alignment,
+                                       std::optional<int64_t> Value,
+                                       unsigned ValueSize,
+                                       unsigned MaxBytesToEmit) const {
+    return false;
+  }
 
   /// Return true if the .section directive should be omitted when
   /// emitting \p SectionName.  For example:

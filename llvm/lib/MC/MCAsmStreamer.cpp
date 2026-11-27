@@ -1597,6 +1597,12 @@ void MCAsmStreamer::emitAlignmentDirective(uint64_t ByteAlignment,
                                            std::optional<int64_t> Value,
                                            unsigned ValueSize,
                                            unsigned MaxBytesToEmit) {
+  if (MAI->printAlignmentDirective(OS, Align(ByteAlignment), Value, ValueSize,
+                                   MaxBytesToEmit)) {
+    EmitEOL();
+    return;
+  }
+
   if (MAI->isAIX()) {
     if (!isPowerOf2_64(ByteAlignment))
       report_fatal_error("Only power-of-two alignments are supported "
