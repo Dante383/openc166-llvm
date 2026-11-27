@@ -1,0 +1,21 @@
+// RUN: %clang_cc1 -triple c166 -emit-llvm -o - %s | FileCheck %s
+// RUN: %clang_cc1 -triple c166 -dM -E -o - %s | FileCheck --check-prefix=DEFS %s
+
+// Types follow TASKING C166 Classic, small memory model.
+
+// CHECK: target datalayout = "e-m:o-p:16:16-i32:16-i64:16-f32:16-f64:16-a:8-n8:16-S16"
+// CHECK: target triple = "c166"
+
+int i_size = sizeof(int);       // CHECK: @i_size = global i16 2
+int l_size = sizeof(long);      // CHECK: @l_size = global i16 4
+int p_size = sizeof(void *);    // CHECK: @p_size = global i16 2
+int d_size = sizeof(double);    // CHECK: @d_size = global i16 8
+int l_align = _Alignof(long);   // CHECK: @l_align = global i16 2
+
+// CHECK: define{{.*}} i16 @add(i16 noundef %a, i16 noundef %b)
+int add(int a, int b) { return a + b; }
+
+// DEFS: #define _C166 1
+// DEFS: #define __C166__ 1
+// DEFS: #define __INT_MAX__ 32767
+// DEFS: #define __c166__ 1
