@@ -46,6 +46,17 @@ def SDT_C166Arith32 : SDTypeProfile<2, 4, [SDTCisVT<0, i16>, SDTCisVT<1, i16>,
                                            SDTCisVT<2, i16>, SDTCisVT<3, i16>,
                                            SDTCisVT<4, i16>, SDTCisVT<5, i16>]>;
 def C166add32 : SDNode<"C166ISD::ADD32", SDT_C166Arith32>;
+// Loads and stores through _far/_huge pointers: (offset, page or segment,
+// mode). Mode: bit 0 = far (EXTP) rather than huge (EXTS); bits 1-2 = 0
+// word, 1 zero-extended byte, 2 sign-extended byte.
+def SDT_C166FarLd : SDTypeProfile<1, 3, [SDTCisVT<0, i16>, SDTCisVT<1, i16>,
+                                         SDTCisVT<2, i16>, SDTCisVT<3, i16>]>;
+def SDT_C166FarSt : SDTypeProfile<0, 4, [SDTCisVT<0, i16>, SDTCisVT<1, i16>,
+                                         SDTCisVT<2, i16>, SDTCisVT<3, i16>]>;
+def C166farld : SDNode<"C166ISD::FARLD", SDT_C166FarLd,
+                       [SDNPHasChain, SDNPMayLoad, SDNPMemOperand]>;
+def C166farst : SDNode<"C166ISD::FARST", SDT_C166FarSt,
+                       [SDNPHasChain, SDNPMayStore, SDNPMemOperand]>;
 def C166sub32 : SDNode<"C166ISD::SUB32", SDT_C166Arith32>;
 
 def SDT_C166CallSeqStart : SDCallSeqStart<[SDTCisVT<0, i16>,
@@ -350,6 +361,45 @@ def BCLRa  : C166Inst<2, (outs), (ins absaddr:$addr, imm16:$n),
 def BMOVNa : C166Inst<4, (outs), (ins absaddr:$addr, imm16:$n),
                       "BMOVN\t$addr.$n, $addr.$n", []>;
 }
+
+// Through _huge (EXTS Rseg, #1) and _far (EXTP Rpage, #1) pointers. One
+// pseudo each, printed as the EXTS/EXTP sequence.
+let Defs = [PSW] in {
+let mayLoad = 1 in {
+foreach sp = ["h", "f"] in {
+  def FLD#sp#w   : C166Pseudo<(outs GPR:$rd), (ins GPR:$off, GPR:$seg), "", []>;
+  def FLD#sp#bz  : C166Pseudo<(outs GPRL:$rd), (ins GPR:$off, GPR:$seg), "", []>;
+  def FLD#sp#bs  : C166Pseudo<(outs GPRL:$rd), (ins GPR:$off, GPR:$seg), "", []>;
+}
+}
+let mayStore = 1 in {
+foreach sp = ["h", "f"] in {
+  def FST#sp#w : C166Pseudo<(outs), (ins GPR:$v, GPR:$off, GPR:$seg), "", []>;
+  def FST#sp#b : C166Pseudo<(outs), (ins GPRL:$v, GPR:$off, GPR:$seg), "", []>;
+}
+}
+}
+def EXTSr : C166Inst<2, (outs), (ins GPR:$seg, imm16:$n), "EXTS\t$seg, #$n", []>;
+def EXTPr : C166Inst<2, (outs), (ins GPR:$pag, imm16:$n), "EXTP\t$pag, #$n", []>;
+def MOVrind : C166Inst<2, (outs GPR:$rd), (ins GPR:$a), "MOV\t$rd, [$a]", []>;
+def MOVind  : C166Inst<2, (outs), (ins GPR:$a, GPR:$v), "MOV\t[$a], $v", []>;
+def MOVBrind : C166Inst<2, (outs GPRLlo:$rd), (ins GPR:$a), "MOVB\t$rd, [$a]", []>;
+def MOVBind  : C166Inst<2, (outs), (ins GPR:$a, GPRLlo:$v), "MOVB\t[$a], $v", []>;
+
+def : Pat<(C166farld GPR:$o, GPR:$s, (i16 0)), (FLDhw GPR:$o, GPR:$s)>;
+def : Pat<(C166farld GPR:$o, GPR:$s, (i16 2)), (FLDhbz GPR:$o, GPR:$s)>;
+def : Pat<(C166farld GPR:$o, GPR:$s, (i16 4)), (FLDhbs GPR:$o, GPR:$s)>;
+def : Pat<(C166farld GPR:$o, GPR:$s, (i16 1)), (FLDfw GPR:$o, GPR:$s)>;
+def : Pat<(C166farld GPR:$o, GPR:$s, (i16 3)), (FLDfbz GPR:$o, GPR:$s)>;
+def : Pat<(C166farld GPR:$o, GPR:$s, (i16 5)), (FLDfbs GPR:$o, GPR:$s)>;
+def : Pat<(C166farst GPR:$v, GPR:$o, GPR:$s, (i16 0)),
+          (FSThw GPR:$v, GPR:$o, GPR:$s)>;
+def : Pat<(C166farst GPR:$v, GPR:$o, GPR:$s, (i16 2)),
+          (FSThb GPR:$v, GPR:$o, GPR:$s)>;
+def : Pat<(C166farst GPR:$v, GPR:$o, GPR:$s, (i16 1)),
+          (FSTfw GPR:$v, GPR:$o, GPR:$s)>;
+def : Pat<(C166farst GPR:$v, GPR:$o, GPR:$s, (i16 3)),
+          (FSTfb GPR:$v, GPR:$o, GPR:$s)>;
 
 //===----------------------------------------------------------------------===//
 // Multiply and divide through MDH:MDL. Each is one pseudo instruction until

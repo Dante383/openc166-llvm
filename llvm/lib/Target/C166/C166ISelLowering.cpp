@@ -163,6 +163,14 @@ C166TargetLowering::C166TargetLowering(const TargetMachine &TM,
   setIndexedLoadAction(ISD::POST_INC, MVT::i16, Legal);
   setIndexedLoadAction(ISD::POST_INC, MVT::i8, Legal);
 
+  // _far and _huge pointers are 32 bits (address spaces 1 and 2): their
+  // loads and stores become EXTP/EXTS sequences, and conversions between
+  // near, far and huge are worked out.
+  setOperationAction(ISD::LOAD, MVT::i32, Custom);
+  setOperationAction(ISD::STORE, MVT::i32, Custom);
+  setOperationAction(ISD::ADDRSPACECAST, MVT::i32, Custom);
+  setOperationAction(ISD::GlobalAddress, MVT::i32, Custom);
+
   // 32-bit add/subtract become ADD32/SUB32 (ADD+ADDC, SUB+SUBC).
   setOperationAction(ISD::ADD, MVT::i32, Custom);
   setOperationAction(ISD::SUB, MVT::i32, Custom);
@@ -190,6 +198,22 @@ SDValue C166TargetLowering::LowerOperation(SDValue Op,
     return lowerSELECT_CC(Op, DAG);
   case ISD::VASTART:
     return lowerVASTART(Op, DAG);
+  case ISD::LOAD: {
+    auto *LD = cast<LoadSDNode>(Op);
+    if (LD->getAddressSpace() == 0)
+      return SDValue();
+    SDValue Chain;
+    SDValue V = lowerFarLoad(LD, DAG, Chain);
+    return DAG.getMergeValues({V, Chain}, SDLoc(Op));
+  }
+  case ISD::STORE: {
+    auto *ST = cast<StoreSDNode>(Op);
+    if (ST->getAddressSpace() == 0)
+      return SDValue();
+    return lowerFarStore(ST, DAG);
+  }
+  case ISD::ADDRSPACECAST:
+    return lowerAddrSpaceCast(Op, DAG);
   default:
     llvm_unreachable("unexpected operation to lower");
   }
@@ -532,10 +556,144 @@ C166TargetLowering::getRegForInlineAsmConstraint(const TargetRegisterInfo *TRI,
   return TargetLowering::getRegForInlineAsmConstraint(TRI, Constraint, VT);
 }
 
+/// A load through a _far (EXTP) or _huge (EXTS) pointer: word and byte
+/// accesses, a 32-bit value as two words.
+SDValue C166TargetLowering::lowerFarLoad(LoadSDNode *LD, SelectionDAG &DAG,
+                                         SDValue &Chain) const {
+  SDLoc DL(LD);
+  MachineFunction &MF = DAG.getMachineFunction();
+  unsigned Far = LD->getAddressSpace() == 1 ? 1 : 0;
+  auto [Off, Seg] = DAG.SplitScalar(LD->getBasePtr(), DL, MVT::i16, MVT::i16);
+  EVT MemVT = LD->getMemoryVT();
+  EVT VT = LD->getValueType(0);
+  ISD::LoadExtType Ext = LD->getExtensionType();
+  auto Access = [&](SDValue O, unsigned Mode, int64_t At, EVT AccVT) {
+    MachineMemOperand *MMO = MF.getMachineMemOperand(
+        LD->getMemOperand(), At, LocationSize::precise(AccVT.getStoreSize()));
+    return DAG.getMemIntrinsicNode(
+        C166ISD::FARLD, DL, DAG.getVTList(MVT::i16, MVT::Other),
+        {LD->getChain(), O, Seg, DAG.getConstant(Mode | Far, DL, MVT::i16)},
+        AccVT, MMO);
+  };
+  if (MemVT == MVT::i32) {
+    SDValue Lo = Access(Off, 0, 0, MVT::i16);
+    SDValue Hi = Access(DAG.getNode(ISD::ADD, DL, MVT::i16, Off,
+                                    DAG.getConstant(2, DL, MVT::i16)),
+                        0, 2, MVT::i16);
+    Chain = DAG.getNode(ISD::TokenFactor, DL, MVT::Other, Lo.getValue(1),
+                        Hi.getValue(1));
+    return DAG.getNode(ISD::BUILD_PAIR, DL, MVT::i32, Lo, Hi);
+  }
+  if (MemVT != MVT::i16 && MemVT != MVT::i8)
+    report_fatal_error("C166: unsupported access through a _far/_huge pointer");
+  unsigned Mode = MemVT == MVT::i16 ? 0 : Ext == ISD::SEXTLOAD ? 4 : 2;
+  SDValue V = Access(Off, Mode, 0, MemVT);
+  Chain = V.getValue(1);
+  if (VT == MVT::i32) {
+    SDValue Hi = Ext == ISD::SEXTLOAD
+                     ? DAG.getNode(ISD::SRA, DL, MVT::i16, V,
+                                   DAG.getConstant(15, DL, MVT::i16))
+                     : DAG.getConstant(0, DL, MVT::i16);
+    return DAG.getNode(ISD::BUILD_PAIR, DL, MVT::i32, V, Hi);
+  }
+  return V;
+}
+
+SDValue C166TargetLowering::lowerFarStore(StoreSDNode *ST,
+                                          SelectionDAG &DAG) const {
+  SDLoc DL(ST);
+  MachineFunction &MF = DAG.getMachineFunction();
+  unsigned Far = ST->getAddressSpace() == 1 ? 1 : 0;
+  auto [Off, Seg] = DAG.SplitScalar(ST->getBasePtr(), DL, MVT::i16, MVT::i16);
+  EVT MemVT = ST->getMemoryVT();
+  SDValue Val = ST->getValue();
+  auto Access = [&](SDValue V, SDValue O, unsigned Mode, int64_t At,
+                    EVT AccVT) {
+    MachineMemOperand *MMO = MF.getMachineMemOperand(
+        ST->getMemOperand(), At, LocationSize::precise(AccVT.getStoreSize()));
+    return DAG.getMemIntrinsicNode(
+        C166ISD::FARST, DL, DAG.getVTList(MVT::Other),
+        {ST->getChain(), V, O, Seg, DAG.getConstant(Mode | Far, DL, MVT::i16)},
+        AccVT, MMO);
+  };
+  if (MemVT == MVT::i32) {
+    auto [Lo, Hi] = DAG.SplitScalar(Val, DL, MVT::i16, MVT::i16);
+    SDValue A = Access(Lo, Off, 0, 0, MVT::i16);
+    SDValue B = Access(Hi,
+                       DAG.getNode(ISD::ADD, DL, MVT::i16, Off,
+                                   DAG.getConstant(2, DL, MVT::i16)),
+                       0, 2, MVT::i16);
+    return DAG.getNode(ISD::TokenFactor, DL, MVT::Other, A, B);
+  }
+  if (MemVT != MVT::i16 && MemVT != MVT::i8)
+    report_fatal_error("C166: unsupported access through a _far/_huge pointer");
+  if (Val.getValueType() == MVT::i32)
+    Val = DAG.getNode(ISD::TRUNCATE, DL, MVT::i16, Val);
+  return Access(Val, Off, MemVT == MVT::i16 ? 0 : 2, 0, MemVT);
+}
+
+/// Near -> _far/_huge: the page is in the DPP that bits 15-14 of the near
+/// address select (DPP0 is at 0FE00H). _far <-> _huge: page:offset and
+/// segment:offset are two ways to write the same 24-bit address.
+SDValue C166TargetLowering::lowerAddrSpaceCast(SDValue Op,
+                                               SelectionDAG &DAG) const {
+  auto *N = cast<AddrSpaceCastSDNode>(Op);
+  unsigned Src = N->getSrcAddressSpace(), Dst = N->getDestAddressSpace();
+  SDValue P = N->getOperand(0);
+  SDLoc DL(Op);
+  auto C = [&](uint64_t V) { return DAG.getConstant(V, DL, MVT::i16); };
+  auto Node = [&](unsigned Opc, SDValue A, SDValue B) {
+    return DAG.getNode(Opc, DL, MVT::i16, A, B);
+  };
+  if (Dst == 0)
+    report_fatal_error("C166: a _far or _huge pointer cannot be made near");
+  SDValue Off14, Page;
+  if (Src == 0) {
+    SDValue DPPAddr =
+        Node(ISD::ADD, Node(ISD::AND, Node(ISD::SRL, P, C(13)), C(6)),
+             C(0xFE00));
+    Page = DAG.getLoad(MVT::i16, DL, DAG.getEntryNode(), DPPAddr,
+                       MachinePointerInfo());
+    Off14 = Node(ISD::AND, P, C(0x3FFF));
+  } else {
+    auto [Lo, Hi] = DAG.SplitScalar(P, DL, MVT::i16, MVT::i16);
+    if (Src == Dst)
+      return P;
+    if (Src == 1) {
+      Off14 = Node(ISD::AND, Lo, C(0x3FFF));
+      Page = Hi;
+    } else {
+      Off14 = Node(ISD::AND, Lo, C(0x3FFF));
+      Page = Node(ISD::OR, Node(ISD::SHL, Hi, C(2)), Node(ISD::SRL, Lo, C(14)));
+    }
+  }
+  if (Dst == 1)
+    return DAG.getNode(ISD::BUILD_PAIR, DL, MVT::i32, Off14, Page);
+  SDValue Seg = Node(ISD::SRL, Page, C(2));
+  SDValue Off = Node(ISD::OR, Node(ISD::SHL, Node(ISD::AND, Page, C(3)), C(14)),
+                     Off14);
+  return DAG.getNode(ISD::BUILD_PAIR, DL, MVT::i32, Off, Seg);
+}
+
 void C166TargetLowering::ReplaceNodeResults(SDNode *N,
                                             SmallVectorImpl<SDValue> &Results,
                                             SelectionDAG &DAG) const {
   switch (N->getOpcode()) {
+  case ISD::LOAD: {
+    auto *LD = cast<LoadSDNode>(N);
+    if (LD->getAddressSpace() == 0)
+      return; // the usual expansion into word loads
+    SDValue Chain;
+    Results.push_back(lowerFarLoad(LD, DAG, Chain));
+    Results.push_back(Chain);
+    return;
+  }
+  case ISD::ADDRSPACECAST:
+    Results.push_back(lowerAddrSpaceCast(SDValue(N, 0), DAG));
+    return;
+  case ISD::GlobalAddress:
+    report_fatal_error("C166: _far and _huge variables are not supported yet; "
+                       "use _far/_huge pointers to fixed addresses (_mkhp)");
   case ISD::ADD:
   case ISD::SUB: {
     assert(N->getValueType(0) == MVT::i32 && "expected a 32-bit operation");

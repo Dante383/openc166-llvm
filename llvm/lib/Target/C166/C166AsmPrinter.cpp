@@ -289,6 +289,28 @@ bool C166AsmPrinter::expandPseudo(const MachineInstr *MI) {
     emit(C166::JMPcc, {Op(2), Op(3)});
     return true;
   }
+  case C166::FLDhw: case C166::FLDhbz: case C166::FLDhbs:
+  case C166::FLDfw: case C166::FLDfbz: case C166::FLDfbs: {
+    unsigned Opc = MI->getOpcode();
+    bool Far = Opc == C166::FLDfw || Opc == C166::FLDfbz || Opc == C166::FLDfbs;
+    emit(Far ? C166::EXTPr : C166::EXTSr, {Op(2), MCOperand::createImm(1)});
+    if (Opc == C166::FLDhw || Opc == C166::FLDfw) {
+      emit(C166::MOVrind, {Op(0), Op(1)});
+    } else {
+      emit(C166::MOVBrind, {Op(0), Op(1)});
+      bool Signed = Opc == C166::FLDhbs || Opc == C166::FLDfbs;
+      emit(Signed ? C166::MOVBS : C166::MOVBZ, {Op(0), Op(0)});
+    }
+    return true;
+  }
+  case C166::FSThw: case C166::FSThb: case C166::FSTfw: case C166::FSTfb: {
+    unsigned Opc = MI->getOpcode();
+    bool Far = Opc == C166::FSTfw || Opc == C166::FSTfb;
+    emit(Far ? C166::EXTPr : C166::EXTSr, {Op(2), MCOperand::createImm(1)});
+    bool Word = Opc == C166::FSThw || Opc == C166::FSTfw;
+    emit(Word ? C166::MOVind : C166::MOVBind, {Op(1), Op(0)});
+    return true;
+  }
   case C166::MOVBZrpi:
   case C166::MOVBSrpi:
     emit(C166::MOVBrpi, {Op(0), Op(1), Op(2)});

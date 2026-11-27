@@ -53,6 +53,10 @@ private:
   SDValue lowerBR_CC(SDValue Op, SelectionDAG &DAG) const;
   SDValue lowerSELECT_CC(SDValue Op, SelectionDAG &DAG) const;
   SDValue lowerVASTART(SDValue Op, SelectionDAG &DAG) const;
+  SDValue lowerFarLoad(LoadSDNode *LD, SelectionDAG &DAG,
+                       SDValue &Chain) const;
+  SDValue lowerFarStore(StoreSDNode *ST, SelectionDAG &DAG) const;
+  SDValue lowerAddrSpaceCast(SDValue Op, SelectionDAG &DAG) const;
 
   SDValue LowerFormalArguments(SDValue Chain, CallingConv::ID CallConv,
                                bool IsVarArg,
