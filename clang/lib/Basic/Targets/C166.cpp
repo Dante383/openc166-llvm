@@ -29,7 +29,11 @@ void C166TargetInfo::getTargetDefines(const LangOptions &Opts,
   Builder.defineMacro("_CPUTYPE", "0x167");
   Builder.defineMacro("_MODEL", "'s'");
   Builder.defineMacro("_USMLIB", "_nousm");
-  Builder.defineMacro("_DOUBLE_FP");
+  // -mdouble=32 (TASKING's -F) makes double the same as float.
+  if (getDoubleWidth() == 32)
+    Builder.defineMacro("_SINGLE_FP");
+  else
+    Builder.defineMacro("_DOUBLE_FP");
 
   // The TASKING keywords. They are spelt with a leading underscore and a
   // lower-case letter, names that C reserves for the implementation. Each
