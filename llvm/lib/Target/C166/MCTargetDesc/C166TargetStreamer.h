@@ -23,6 +23,7 @@ class C166TargetAsmStreamer : public MCTargetStreamer {
   std::string ModuleName = "MODULE";
   std::string OpenSection;
   bool Started = false;
+  bool Segmented = false;
 
   void start(raw_ostream &OS);
 
@@ -32,6 +33,10 @@ public:
   /// Base of the section names, made from the source file name as TASKING
   /// does: "long file.name.c" -> "LONG_FILE_NAME".
   void setModuleName(StringRef SourceFileName);
+
+  /// Far code (the small model): $SEGMENTED, so that code can lie above
+  /// 64 KB. Near data stays in the first 64 KB with DPPn = n.
+  void setSegmented(bool S) { Segmented = S; }
 
   void changeSection(const MCSection *CurSection, MCSection *Section,
                      uint32_t SubSection, raw_ostream &OS) override;

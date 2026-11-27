@@ -1,4 +1,4 @@
-; RUN: llc -mtriple=c166 < %s | FileCheck %s
+; RUN: llc -mtriple=c166 -target-abi=tiny < %s | FileCheck %s
 
 ; A result too big for R4:R5 (here a soft double) comes back through a
 ; hidden pointer. The pointer goes in R12 like any pointer, on both sides of

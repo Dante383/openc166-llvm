@@ -8,6 +8,7 @@
 
 #include "C166ISelLowering.h"
 #include "C166.h"
+#include "C166Globals.h"
 #include "C166MachineFunctionInfo.h"
 #include "C166SelectionDAGInfo.h"
 #include "C166Subtarget.h"
@@ -139,6 +140,11 @@ C166TargetLowering::C166TargetLowering(const TargetMachine &TM,
   setOperationAction(ISD::SELECT_CC, MVT::i16, Custom);
   setOperationAction(ISD::BRCOND, MVT::Other, Expand);
   setOperationAction(ISD::BR_JT, MVT::Other, Expand);
+  // JMPI only jumps within the current segment, and a jump table of 16-bit
+  // label addresses breaks once code is above 64 KB: no jump tables with
+  // far code.
+  if (TM.createDataLayout().getProgramAddressSpace() != 0)
+    setMinimumJumpTableEntries(UINT_MAX);
   setOperationAction(ISD::SETCC, MVT::i16, Expand);
   setOperationAction(ISD::SELECT, MVT::i16, Expand);
 
@@ -437,11 +443,28 @@ SDValue C166TargetLowering::LowerCall(TargetLowering::CallLoweringInfo &CLI,
     Glue = Chain.getValue(1);
   }
 
-  if (auto *G = dyn_cast<GlobalAddressSDNode>(Callee))
+  // Far code: CALLS to functions that return with RETS, CALL to near ones
+  // (see isNearFunction). A call through a far pointer goes through
+  // __c166_icall (PUSH R5, PUSH R4, RETS) with the pointer in R4:R5.
+  bool FarCode = C166::farCodeModel(*MF.getFunction().getParent());
+  bool Far = FarCode;
+  if (auto *G = dyn_cast<GlobalAddressSDNode>(Callee)) {
+    if (auto *F = dyn_cast<Function>(G->getGlobal()))
+      Far = !C166::isNearFunction(*F);
     Callee = DAG.getTargetGlobalAddress(G->getGlobal(), DL, MVT::i16,
                                         G->getOffset());
-  else if (auto *S = dyn_cast<ExternalSymbolSDNode>(Callee))
+  } else if (auto *S = dyn_cast<ExternalSymbolSDNode>(Callee)) {
     Callee = DAG.getTargetExternalSymbol(S->getSymbol(), MVT::i16);
+  } else if (FarCode) {
+    auto [Off, Seg] = DAG.SplitScalar(Callee, DL, MVT::i16, MVT::i16);
+    RegsToPass.push_back({C166::R4, Off});
+    RegsToPass.push_back({C166::R5, Seg});
+    Chain = DAG.getCopyToReg(Chain, DL, C166::R4, Off, Glue);
+    Glue = Chain.getValue(1);
+    Chain = DAG.getCopyToReg(Chain, DL, C166::R5, Seg, Glue);
+    Glue = Chain.getValue(1);
+    Callee = DAG.getTargetExternalSymbol("__c166_icall", MVT::i16);
+  }
 
   SmallVector<SDValue, 8> Ops;
   Ops.push_back(Chain);
@@ -454,7 +477,8 @@ SDValue C166TargetLowering::LowerCall(TargetLowering::CallLoweringInfo &CLI,
   if (Glue.getNode())
     Ops.push_back(Glue);
 
-  Chain = DAG.getNode(C166ISD::CALL, DL, {MVT::Other, MVT::Glue}, Ops);
+  Chain = DAG.getNode(Far ? C166ISD::CALLS : C166ISD::CALL, DL,
+                      {MVT::Other, MVT::Glue}, Ops);
   Glue = Chain.getValue(1);
 
   Chain = DAG.getCALLSEQ_END(Chain, NumBytes, 0, Glue, DL);
@@ -691,9 +715,24 @@ void C166TargetLowering::ReplaceNodeResults(SDNode *N,
   case ISD::ADDRSPACECAST:
     Results.push_back(lowerAddrSpaceCast(SDValue(N, 0), DAG));
     return;
-  case ISD::GlobalAddress:
-    report_fatal_error("C166: _far and _huge variables are not supported yet; "
-                       "use _far/_huge pointers to fixed addresses (_mkhp)");
+  case ISD::GlobalAddress: {
+    // A far function's address: segment offset and segment.
+    auto *GA = cast<GlobalAddressSDNode>(N);
+    if (!isa<Function>(GA->getGlobal()))
+      report_fatal_error("C166: _far and _huge variables are not supported "
+                         "yet; use _far/_huge pointers to fixed addresses "
+                         "(_mkhp)");
+    SDLoc DL(N);
+    auto Part = [&](unsigned Flag) {
+      return DAG.getNode(C166ISD::WRAPPER, DL, MVT::i16,
+                         DAG.getTargetGlobalAddress(GA->getGlobal(), DL,
+                                                    MVT::i16, GA->getOffset(),
+                                                    Flag));
+    };
+    Results.push_back(DAG.getNode(ISD::BUILD_PAIR, DL, MVT::i32,
+                                  Part(C166::MO_SOF), Part(C166::MO_SEG)));
+    return;
+  }
   case ISD::ADD:
   case ISD::SUB: {
     assert(N->getValueType(0) == MVT::i32 && "expected a 32-bit operation");

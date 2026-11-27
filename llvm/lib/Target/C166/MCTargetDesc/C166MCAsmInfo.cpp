@@ -7,7 +7,9 @@
 //===----------------------------------------------------------------------===//
 
 #include "C166MCAsmInfo.h"
+#include "C166MCExpr.h"
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/MC/MCExpr.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/raw_ostream.h"
 
@@ -63,4 +65,33 @@ bool C166MCAsmInfo::printAlignmentDirective(raw_ostream &OS, Align Alignment,
 bool C166MCAsmInfo::isAcceptableChar(char C) const {
   // '.' only appears in bit names (P2.3); C names never contain it.
   return isAlnum(C) || C == '_' || C == '?' || C == '.';
+}
+
+// SOF sym, SEG sym: the segment offset and the segment of a far function.
+void C166MCAsmInfo::printSpecifierExpr(raw_ostream &OS,
+                                       const MCSpecifierExpr &Expr) const {
+  switch (Expr.getSpecifier()) {
+  case C166MCExpr::SOF:
+    OS << "SOF ";
+    break;
+  case C166MCExpr::SEG:
+    OS << "SEG ";
+    break;
+  default:
+    llvm_unreachable("unknown C166 specifier");
+  }
+  printExpr(OS, *Expr.getSubExpr());
+}
+
+// A far function pointer in data: two words, segment offset first.
+bool C166MCAsmInfo::printDataValue(raw_ostream &OS, const MCExpr &Value,
+                                   unsigned Size) const {
+  const auto *S = dyn_cast<MCSpecifierExpr>(&Value);
+  if (Size != 4 || !S || S->getSpecifier() != C166MCExpr::FAR)
+    return false;
+  OS << "\tDW\tSOF ";
+  printExpr(OS, *S->getSubExpr());
+  OS << "\n\tDW\tSEG ";
+  printExpr(OS, *S->getSubExpr());
+  return true;
 }

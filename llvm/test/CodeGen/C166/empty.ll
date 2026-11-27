@@ -1,4 +1,4 @@
-; RUN: llc -mtriple=c166 < %s | FileCheck %s
+; RUN: llc -mtriple=c166 -target-abi=tiny < %s | FileCheck %s
 
 ; An empty function becomes a RET inside the module's code section, in
 ; Keil A166 syntax with TASKING's leading underscore.

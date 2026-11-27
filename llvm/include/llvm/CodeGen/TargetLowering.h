@@ -415,7 +415,7 @@ public:
 
   /// Return the type for code pointers, which is determined by the program
   /// address space specified through the data layout.
-  MVT getProgramPointerTy(const DataLayout &DL) const {
+  virtual MVT getProgramPointerTy(const DataLayout &DL) const {
     return getPointerTy(DL, DL.getProgramAddressSpace());
   }
 

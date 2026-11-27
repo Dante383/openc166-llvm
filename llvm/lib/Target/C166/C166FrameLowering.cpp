@@ -61,9 +61,19 @@ void C166FrameLowering::emitEpilogue(MachineFunction &MF,
   MachineBasicBlock::iterator Term = MBB.getFirstTerminator();
   DebugLoc DL = Term != MBB.end() ? Term->getDebugLoc() : DebugLoc();
 
+  if (!C166::interruptNumber(MF.getFunction()) &&
+      !C166::isNearFunction(MF.getFunction()) && Term != MBB.end() &&
+      Term->getOpcode() == C166::RET) {
+    // Keep RET's implicit uses (the result registers), or the copies into
+    // them look dead.
+    Term = BuildMI(MBB, Term, DL, TII.get(C166::RETS))
+               .copyImplicitOps(*Term);
+    std::next(Term)->eraseFromParent();
+  }
   if (C166::interruptNumber(MF.getFunction())) {
     if (Term != MBB.end() && Term->getOpcode() == C166::RET) {
-      Term = BuildMI(MBB, Term, DL, TII.get(C166::RETI));
+      Term = BuildMI(MBB, Term, DL, TII.get(C166::RETI))
+                 .copyImplicitOps(*Term);
       std::next(Term)->eraseFromParent();
     }
     if (usesMDUnit(MF))

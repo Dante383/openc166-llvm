@@ -1,4 +1,4 @@
-; RUN: llc -mtriple=c166 < %s | FileCheck %s
+; RUN: llc -mtriple=c166 -target-abi=tiny < %s | FileCheck %s
 
 ; The frame is on the user stack (R0). Callee-saved R6-R9 are pushed
 ; highest first and popped lowest first, as TASKING does; stack arguments

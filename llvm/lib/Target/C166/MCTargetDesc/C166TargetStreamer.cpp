@@ -41,7 +41,14 @@ void C166TargetAsmStreamer::start(raw_ostream &Out) {
   // '%', which would start an MPL call. C names are case-sensitive.
   // The register file gives the SFR and bit names (P2, IEN) that _sfr and
   // _sfrbit declarations use.
-  Out << "$NOMACRO\n$CASE\n$MOD167\n$INCLUDE(REG167.INC)\n";
+  Out << "$NOMACRO\n$CASE\n$MOD167\n";
+  if (Segmented)
+    Out << "$SEGMENTED\n";
+  Out << "$INCLUDE(REG167.INC)\n";
+  // Segmented: SFR names go through DPP3; near data is written with SOF
+  // (its address in the first 64 KB, which DPPn = n map as they are).
+  if (Segmented)
+    Out << "\tASSUME\tDPP3:SYSTEM\n";
 }
 
 namespace {
@@ -71,8 +78,12 @@ std::string hex(StringRef HexDigits) {
 //   C166_BSS        zero-initialised variables, cleared by the startup code
 //   C166_DATA       initialised variables
 //   C166_DATA_INIT  their initial values, copied to C166_DATA at startup
-static KeilSection classify(StringRef ELFName, const std::string &Module) {
-  if (ELFName.starts_with(".text") || ELFName.starts_with(".c166.interrupt"))
+static KeilSection classify(const MCSection *Section,
+                            const std::string &Module) {
+  StringRef ELFName = Section->getName();
+  bool Code = Section->isText();
+  if (ELFName.starts_with(".text") || ELFName.starts_with(".c166.interrupt") ||
+      (Code && !ELFName.starts_with(".c166.vector.")))
     return {Module + "_PR", "CODE WORD PUBLIC 'CPROGRAM'"};
   StringRef Rest = ELFName;
   if (Rest.consume_front(".c166.vector.")) {
@@ -102,7 +113,7 @@ void C166TargetAsmStreamer::changeSection(const MCSection *CurSection,
                                           uint32_t SubSection,
                                           raw_ostream &Out) {
   start(Out);
-  KeilSection K = classify(Section->getName(), ModuleName);
+  KeilSection K = classify(Section, ModuleName);
   const std::string &Name = K.Name;
   if (Name == OpenSection)
     return;

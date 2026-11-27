@@ -1,4 +1,4 @@
-; RUN: llc -mtriple=c166 < %s | FileCheck %s
+; RUN: llc -mtriple=c166 -target-abi=tiny < %s | FileCheck %s
 
 ; Loads and stores: [Rw], [Rw+#d16], direct addresses for globals, and
 ; bytes through the low half of R0..R7.

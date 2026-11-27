@@ -22,6 +22,13 @@ public:
 
   SDValue LowerOperation(SDValue Op, SelectionDAG &DAG) const override;
 
+  /// Far function pointers are 32 bits, but the program pointer type also
+  /// types the symbol of an inline assembly string, which must stay a legal
+  /// type. Calls and function addresses get their types elsewhere.
+  MVT getProgramPointerTy(const DataLayout &DL) const override {
+    return MVT::i16;
+  }
+
   /// There is no GOT or position-independent code: a global plus a constant
   /// is always one address.
   bool isOffsetFoldingLegal(const GlobalAddressSDNode *GA) const override {

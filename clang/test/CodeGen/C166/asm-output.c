@@ -1,4 +1,4 @@
-// RUN: %clang --target=c166 -O2 -S -o - %s | FileCheck %s
+// RUN: %clang --target=c166 -mabi=tiny -O2 -S -o - %s | FileCheck %s
 
 // Clang's output is A166 source that openc166 assembles: no ELF-only
 // directives.

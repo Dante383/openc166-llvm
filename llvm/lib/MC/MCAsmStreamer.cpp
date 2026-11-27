@@ -1489,8 +1489,13 @@ void MCAsmStreamer::emitValueImpl(const MCExpr *Value, unsigned Size,
 
   if (!Directive) {
     int64_t IntValue;
-    if (!Value->evaluateAsAbsolute(IntValue))
+    if (!Value->evaluateAsAbsolute(IntValue)) {
+      if (MAI->printDataValue(OS, *Value, Size)) {
+        EmitEOL();
+        return;
+      }
       report_fatal_error("Don't know how to emit this value.");
+    }
 
     // We couldn't handle the requested integer size so we fallback by breaking
     // the request down into several, smaller, integers.

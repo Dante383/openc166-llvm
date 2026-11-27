@@ -14,6 +14,7 @@
 #include "C166Globals.h"
 #include "C166TargetMachine.h"
 #include "MCTargetDesc/C166CondCode.h"
+#include "MCTargetDesc/C166MCExpr.h"
 #include "MCTargetDesc/C166InstPrinter.h"
 #include "MCTargetDesc/C166TargetStreamer.h"
 #include "TargetInfo/C166TargetInfo.h"
@@ -66,6 +67,8 @@ public:
   void emitGlobalVariable(const GlobalVariable *GV) override;
   void emitFixedVariable(const GlobalVariable *GV);
   void emitGlobalAlias(const Module &M, const GlobalAlias &GA) override;
+  const MCExpr *lowerConstant(const Constant *CV, const Constant *BaseCV,
+                              uint64_t Offset) override;
   void emitEndOfAsmFile(Module &M) override;
   void emitFunctionEntryLabel() override;
   bool PrintAsmOperand(const MachineInstr *MI, unsigned OpNo,
@@ -100,7 +103,10 @@ bool C166AsmPrinter::doInitialization(Module &M) {
   // must know it before the first section is opened.
   if (auto *TS =
           static_cast<C166TargetAsmStreamer *>(OutStreamer->getTargetStreamer()))
+  {
     TS->setModuleName(M.getSourceFileName());
+    TS->setSegmented(C166::farCodeModel(M));
+  }
   return AsmPrinter::doInitialization(M);
 }
 
@@ -155,8 +161,12 @@ bool C166AsmPrinter::PrintAsmOperand(const MachineInstr *MI, unsigned OpNo,
 void C166AsmPrinter::emitFunctionEntryLabel() {
   AsmPrinter::emitFunctionEntryLabel();
   std::optional<int> N = C166::interruptNumber(MF->getFunction());
-  if (!N)
+  if (!N) {
+    // A166 wants RETS inside a far procedure.
+    if (!C166::isNearFunction(MF->getFunction()))
+      OutStreamer->emitRawText(CurrentFnSym->getName() + "?F\tPROC\tFAR");
     return;
+  }
   // A166 wants RETI inside an interrupt procedure (PROC TASK).
   OutStreamer->emitRawText(CurrentFnSym->getName() + "?T\tPROC\tTASK");
   if (*N >= 0)
@@ -181,8 +191,24 @@ MCOperand C166AsmPrinter::lowerOperand(const MachineOperand &MO) {
     return MCOperand::createImm(MO.getImm());
   case MachineOperand::MO_MachineBasicBlock:
     return lowerSymbol(MO.getMBB()->getSymbol(), 0);
-  case MachineOperand::MO_GlobalAddress:
-    return lowerSymbol(symbolFor(MO.getGlobal()), MO.getOffset());
+  case MachineOperand::MO_GlobalAddress: {
+    MCOperand Op = lowerSymbol(symbolFor(MO.getGlobal()), MO.getOffset());
+    // Segmented (far code): near data by its address in the first 64 KB.
+    const GlobalValue *GV = MO.getGlobal();
+    if (MO.getTargetFlags() == C166::MO_NONE &&
+        C166::farCodeModel(*GV->getParent()) && !isa<Function>(GV) &&
+        !C166::isSFR(GV) && !C166::isBit(GV))
+      return MCOperand::createExpr(
+          MCSpecifierExpr::create(Op.getExpr(), C166MCExpr::SOF, OutContext));
+    if (MO.getTargetFlags() == C166::MO_SOF ||
+        MO.getTargetFlags() == C166::MO_SEG)
+      return MCOperand::createExpr(MCSpecifierExpr::create(
+          Op.getExpr(),
+          MO.getTargetFlags() == C166::MO_SOF ? C166MCExpr::SOF
+                                              : C166MCExpr::SEG,
+          OutContext));
+    return Op;
+  }
   case MachineOperand::MO_ExternalSymbol: {
     MCSymbol *Sym = GetExternalSymbolSymbol(MO.getSymbolName());
     Externals.insert(Sym->getName().str() + " : NEAR");
@@ -388,6 +414,8 @@ void C166AsmPrinter::emitInstruction(const MachineInstr *MI) {
 void C166AsmPrinter::emitFunctionBodyEnd() {
   if (C166::interruptNumber(MF->getFunction()))
     OutStreamer->emitRawText(CurrentFnSym->getName() + "?T\tENDP");
+  else if (!C166::isNearFunction(MF->getFunction()))
+    OutStreamer->emitRawText(CurrentFnSym->getName() + "?F\tENDP");
   // What follows the function is not C source any more.
   if (MarkerFile)
     OutStreamer->emitRawText("# 0");
@@ -412,8 +440,10 @@ void C166AsmPrinter::emitGlobalVariable(const GlobalVariable *GV) {
     emitFixedVariable(GV);
     return;
   }
+  // _near on a variable only says what is true anyway (data is near).
+  bool Near = GV->getSection() == ".c166.near";
   if (GV->isDeclarationForLinker() || !GV->hasInitializer() ||
-      GV->hasSection()) {
+      (GV->hasSection() && !Near)) {
     AsmPrinter::emitGlobalVariable(GV);
     return;
   }
@@ -429,7 +459,13 @@ void C166AsmPrinter::emitGlobalVariable(const GlobalVariable *GV) {
   uint64_t Size = DL.getTypeAllocSize(GV->getValueType());
   Align Alignment = getGVAlignment(GV, DL);
 
-  OutStreamer->switchSection(TLOF.SectionForGlobal(GV, Kind, TM));
+  if (Near)
+    OutStreamer->switchSection(OutContext.getELFSection(
+        Kind.isBSS() ? ".bss" : ".data",
+        Kind.isBSS() ? ELF::SHT_NOBITS : ELF::SHT_PROGBITS,
+        ELF::SHF_ALLOC | ELF::SHF_WRITE));
+  else
+    OutStreamer->switchSection(TLOF.SectionForGlobal(GV, Kind, TM));
   emitVisibility(Sym, GV->getVisibility(), true);
   emitLinkage(GV, Sym);
   emitAlignment(Alignment, GV);
@@ -479,10 +515,30 @@ void C166AsmPrinter::emitFixedVariable(const GlobalVariable *GV) {
     OutStreamer->emitZeros(Size);
 }
 
+/// A far function pointer in data is a whole far address: DW SOF / DW SEG
+/// (C166MCAsmInfo::printDataValue).
+const MCExpr *C166AsmPrinter::lowerConstant(const Constant *CV,
+                                            const Constant *BaseCV,
+                                            uint64_t Offset) {
+  if (auto *F = dyn_cast<Function>(CV->stripPointerCasts()))
+    if (CV->getType()->isPointerTy() &&
+        CV->getType()->getPointerAddressSpace() != 0)
+      return MCSpecifierExpr::create(
+          MCSymbolRefExpr::create(symbolFor(F), OutContext), C166MCExpr::FAR,
+          OutContext);
+  return AsmPrinter::lowerConstant(CV, BaseCV, Offset);
+}
+
 /// An alias is "name EQU target" in A166 (LLVM writes "name = target").
 void C166AsmPrinter::emitGlobalAlias(const Module &M, const GlobalAlias &GA) {
   MCSymbol *Name = getSymbol(&GA);
-  const MCExpr *Target = lowerConstant(GA.getAliasee());
+  // An alias of a function or variable names its symbol (also for a far
+  // function, whose address in data would be two words).
+  const MCExpr *Target;
+  if (auto *GV = dyn_cast<GlobalValue>(GA.getAliasee()->stripPointerCasts()))
+    Target = MCSymbolRefExpr::create(symbolFor(GV), OutContext);
+  else
+    Target = AsmPrinter::lowerConstant(GA.getAliasee(), nullptr, 0);
   emitLinkage(&GA, Name);
   std::string Text;
   raw_string_ostream OS(Text);
@@ -496,7 +552,7 @@ void C166AsmPrinter::emitEndOfAsmFile(Module &M) {
   for (auto [N, Sym] : Vectors) {
     OutStreamer->switchSection(OutContext.getELFSection(
         ".c166.vector." + utostr(N), ELF::SHT_PROGBITS, ELF::SHF_EXECINSTR));
-    OutStreamer->emitRawText("\tJMPS\tSEG " + Sym->getName() + ", " +
+    OutStreamer->emitRawText("\tJMPS\tSEG " + Sym->getName() + ", SOF " +
                              Sym->getName());
   }
 

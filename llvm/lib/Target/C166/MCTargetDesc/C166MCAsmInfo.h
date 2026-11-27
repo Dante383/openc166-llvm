@@ -30,6 +30,11 @@ public:
   /// A166 names: letters, digits, '_' and '?', and '.' in bit names.
   bool isAcceptableChar(char C) const override;
 
+  void printSpecifierExpr(raw_ostream &OS,
+                          const MCSpecifierExpr &Expr) const override;
+  bool printDataValue(raw_ostream &OS, const MCExpr &Value,
+                      unsigned Size) const override;
+
   bool printAlignmentDirective(raw_ostream &OS, Align Alignment,
                                std::optional<int64_t> Value,
                                unsigned ValueSize,

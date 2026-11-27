@@ -508,6 +508,14 @@ public:
   virtual void printSwitchToSection(const MCSection &, uint32_t Subsection,
                                     const Triple &, raw_ostream &) const {}
 
+  /// Print a data value that has no directive of its size (Data32bitsDirective
+  /// is null, say) and is not a constant, in the target's own syntax. Return
+  /// false if the target cannot.
+  virtual bool printDataValue(raw_ostream &OS, const MCExpr &Value,
+                              unsigned Size) const {
+    return false;
+  }
+
   /// Print an alignment directive in the target's own syntax, for assemblers
   /// that do not understand .p2align. Return false to use the default.
   virtual bool printAlignmentDirective(raw_ostream &OS, Align Alignment,

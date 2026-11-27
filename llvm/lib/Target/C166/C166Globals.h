@@ -18,6 +18,7 @@
 #include "llvm/IR/Function.h"
 #include "llvm/IR/GlobalObject.h"
 #include "llvm/IR/GlobalValue.h"
+#include "llvm/IR/Module.h"
 #include <optional>
 
 namespace llvm {
@@ -93,6 +94,27 @@ inline std::optional<int> interruptNumber(const Function &F) {
     return static_cast<int>(*N);
   return std::nullopt;
 }
+
+/// Code is far (CALLS/RETS, 32-bit function pointers in address space 3)
+/// unless the memory model is tiny (program address space 0).
+inline bool farCodeModel(const Module &M) {
+  return M.getDataLayout().getProgramAddressSpace() != 0;
+}
+
+/// Whether calls to F are CALLA/CALLR and it returns with RET: always in
+/// the tiny model; for a _near function (TASKING's keyword); and for a
+/// local function whose address is never taken, which is in the same code
+/// section as all its callers.
+inline bool isNearFunction(const Function &F) {
+  if (!farCodeModel(*F.getParent()))
+    return true;
+  if (F.getSection() == ".c166.near")
+    return true;
+  return F.hasLocalLinkage() && !F.hasAddressTaken();
+}
+
+/// Operand flags: the parts of a far function address.
+enum OperandFlags : unsigned { MO_NONE = 0, MO_SOF = 1, MO_SEG = 2 };
 
 } // namespace C166
 } // namespace llvm

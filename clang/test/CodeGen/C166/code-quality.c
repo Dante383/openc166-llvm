@@ -1,4 +1,4 @@
-// RUN: %clang --target=c166 -Os -S -o - %s | FileCheck %s
+// RUN: %clang --target=c166 -mabi=tiny -Os -S -o - %s | FileCheck %s
 
 // Instruction choices of the C166 back end (milestone 5).
 

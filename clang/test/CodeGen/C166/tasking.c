@@ -1,4 +1,4 @@
-// RUN: %clang --target=c166 -O2 -S -o - %s | FileCheck %s
+// RUN: %clang --target=c166 -mabi=tiny -O2 -S -o - %s | FileCheck %s
 
 // The TASKING C166 keywords and intrinsics. SFRs and SFR bits are used by
 // the names the register file (REG167.INC, which every module includes)
@@ -66,7 +66,7 @@ void _interrupt(0x22) _using(push) isr(void) { ticks = ticks * 3; }
 // CHECK:      _fixedvar:
 // CHECK-NEXT: DSB 2
 // CHECK:      C166_VEC_34 SECTION CODE WORD AT 88H
-// CHECK-NEXT: JMPS SEG _isr, _isr
+// CHECK-NEXT: JMPS SEG _isr, SOF _isr
 
 // Bits and SFRs are names in the register file, not externals.
 // CHECK-NOT:  EXTRN

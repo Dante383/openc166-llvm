@@ -1,4 +1,4 @@
-; RUN: llc -mtriple=c166 < %s | FileCheck %s
+; RUN: llc -mtriple=c166 -target-abi=tiny < %s | FileCheck %s
 
 ; 32-bit integers in word pairs, low word first: R12:R13 and R14:R15 in,
 ; R4:R5 out. ADD/ADDC and SUB/SUBC stay one pseudo instruction until
