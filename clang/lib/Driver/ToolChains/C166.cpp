@@ -88,21 +88,26 @@ void c166::Linker::ConstructJob(Compilation &C, const JobAction &JA,
       D.Diag(diag::err_drv_no_such_file)
           << "openc166 runtime (cstart.a66); set OPENC166_RUNTIME, or link "
              "with -nostdlib";
-    // Each memory model has its own runtime: calls and returns differ.
-    if (const Arg *A = Args.getLastArg(options::OPT_mabi_EQ))
-      if (StringRef(A->getValue()) == "tiny" && !Runtime.empty()) {
-        SmallString<256> Tiny(Runtime);
-        llvm::sys::path::append(Tiny, "tiny");
-        Runtime = std::string(Tiny);
-      }
+  }
+  // Each memory model has its own runtime (calls, returns and pointers
+  // differ): lib/ for small, <model>/lib/ for the others. The startup code
+  // is <model>/cstart.a66, or cstart.a66 where the model has none of its
+  // own (large: the same as small's).
+  SmallString<256> ModelDir(Runtime), Start(Runtime);
+  if (const Arg *A = Args.getLastArg(options::OPT_mabi_EQ))
+    if (StringRef(A->getValue()) != "small" && !Runtime.empty())
+      llvm::sys::path::append(ModelDir, A->getValue());
+  {
+    SmallString<256> Own(ModelDir);
+    llvm::sys::path::append(Own, "cstart.a66");
+    llvm::sys::path::append(Start, "cstart.a66");
+    if (llvm::sys::fs::exists(Own))
+      Start = Own;
   }
 
   ArgStringList CmdArgs;
-  if (StartFiles && !Runtime.empty()) {
-    SmallString<256> Start(Runtime);
-    llvm::sys::path::append(Start, "cstart.a66");
+  if (StartFiles && !Runtime.empty())
     CmdArgs.push_back(Args.MakeArgString(Start));
-  }
   for (const InputInfo &II : Inputs)
     if (II.isFilename())
       CmdArgs.push_back(II.getFilename());
@@ -110,7 +115,7 @@ void c166::Linker::ConstructJob(Compilation &C, const JobAction &JA,
   Args.AddAllArgValues(CmdArgs, options::OPT_Wl_COMMA, options::OPT_Xlinker);
   if (DefaultLibs && !Runtime.empty()) {
     // Library modules: linked only when the program needs them.
-    SmallString<256> Lib(Runtime);
+    SmallString<256> Lib(ModelDir);
     llvm::sys::path::append(Lib, "lib");
     CmdArgs.push_back("--lib");
     CmdArgs.push_back(Args.MakeArgString(Lib));

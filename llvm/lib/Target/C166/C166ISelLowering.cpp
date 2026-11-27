@@ -141,9 +141,9 @@ C166TargetLowering::C166TargetLowering(const TargetMachine &TM,
   setOperationAction(ISD::BRCOND, MVT::Other, Expand);
   setOperationAction(ISD::BR_JT, MVT::Other, Expand);
   // JMPI only jumps within the current segment, and a jump table of 16-bit
-  // label addresses breaks once code is above 64 KB: no jump tables with
-  // far code.
-  if (TM.createDataLayout().getProgramAddressSpace() != 0)
+  // label addresses breaks once code is above 64 KB: no jump tables in the
+  // segmented models.
+  if (C166::segmentedModel(TM.createDataLayout()))
     setMinimumJumpTableEntries(UINT_MAX);
   setOperationAction(ISD::SETCC, MVT::i16, Expand);
   setOperationAction(ISD::SELECT, MVT::i16, Expand);
@@ -182,6 +182,10 @@ C166TargetLowering::C166TargetLowering(const TargetMachine &TM,
   setOperationAction(ISD::SUB, MVT::i32, Custom);
 
   setOperationAction(ISD::VASTART, MVT::Other, Custom);
+  // ... also when the va_list is reached through a far pointer.
+  setOperationAction(ISD::VASTART, MVT::i32, Custom);
+  setOperationAction(ISD::VAEND, MVT::i32, Custom);
+  setOperationAction(ISD::VACOPY, MVT::i32, Custom);
   setOperationAction(ISD::VAARG, MVT::Other, Expand);
   setOperationAction(ISD::VACOPY, MVT::Other, Expand);
   setOperationAction(ISD::VAEND, MVT::Other, Expand);
@@ -204,9 +208,21 @@ SDValue C166TargetLowering::LowerOperation(SDValue Op,
     return lowerSELECT_CC(Op, DAG);
   case ISD::VASTART:
     return lowerVASTART(Op, DAG);
+  case ISD::VAEND:
+    return Op.getOperand(0);
+  case ISD::VACOPY: {
+    SDLoc DL(Op);
+    EVT PtrVT = C166::farDataModel(DAG.getDataLayout()) ? MVT::i32 : MVT::i16;
+    const Value *DstSV = cast<SrcValueSDNode>(Op.getOperand(3))->getValue();
+    const Value *SrcSV = cast<SrcValueSDNode>(Op.getOperand(4))->getValue();
+    SDValue VAList = DAG.getLoad(PtrVT, DL, Op.getOperand(0), Op.getOperand(2),
+                                 MachinePointerInfo(SrcSV));
+    return DAG.getStore(VAList.getValue(1), DL, VAList, Op.getOperand(1),
+                        MachinePointerInfo(DstSV));
+  }
   case ISD::LOAD: {
     auto *LD = cast<LoadSDNode>(Op);
-    if (LD->getAddressSpace() == 0)
+    if (LD->getBasePtr().getValueType() != MVT::i32)
       return SDValue();
     SDValue Chain;
     SDValue V = lowerFarLoad(LD, DAG, Chain);
@@ -214,7 +230,7 @@ SDValue C166TargetLowering::LowerOperation(SDValue Op,
   }
   case ISD::STORE: {
     auto *ST = cast<StoreSDNode>(Op);
-    if (ST->getAddressSpace() == 0)
+    if (ST->getBasePtr().getValueType() != MVT::i32)
       return SDValue();
     return lowerFarStore(ST, DAG);
   }
@@ -310,15 +326,33 @@ SDValue C166TargetLowering::lowerSELECT_CC(SDValue Op,
                      DAG.getTargetConstant(toC166CC(CC), DL, MVT::i16));
 }
 
+static std::pair<SDValue, SDValue> nearToFar(SDValue P, SelectionDAG &DAG,
+                                             const SDLoc &DL);
+
 SDValue C166TargetLowering::lowerVASTART(SDValue Op, SelectionDAG &DAG) const {
   MachineFunction &MF = DAG.getMachineFunction();
   auto *FuncInfo = MF.getInfo<C166MachineFunctionInfo>();
   SDLoc DL(Op);
-  // va_list is a pointer to the first variadic argument on the user stack.
+  // va_list is a pointer to the first variadic argument on the user stack:
+  // a far one with far data.
   SDValue FI = DAG.getFrameIndex(FuncInfo->getVarArgsFrameIndex(), MVT::i16);
   const Value *SV = cast<SrcValueSDNode>(Op.getOperand(2))->getValue();
-  return DAG.getStore(Op.getOperand(0), DL, FI, Op.getOperand(1),
-                      MachinePointerInfo(SV));
+  SDValue Chain = Op.getOperand(0), Ptr = Op.getOperand(1);
+  if (!C166::farDataModel(DAG.getDataLayout()))
+    return DAG.getStore(Chain, DL, FI, Ptr, MachinePointerInfo(SV));
+  auto [Off, Seg] = nearToFar(FI, DAG, DL);
+  // A far va_list (only while types are legalised).
+  if (Ptr.getValueType() == MVT::i32)
+    return DAG.getStore(Chain, DL,
+                        DAG.getNode(ISD::BUILD_PAIR, DL, MVT::i32, Off, Seg),
+                        Ptr, MachinePointerInfo(SV));
+  // A near one: the two words.
+  SDValue Lo = DAG.getStore(Chain, DL, Off, Ptr, MachinePointerInfo(SV));
+  SDValue Hi = DAG.getStore(
+      Chain, DL, Seg,
+      DAG.getNode(ISD::ADD, DL, MVT::i16, Ptr, DAG.getConstant(2, DL, MVT::i16)),
+      MachinePointerInfo(SV, 2));
+  return DAG.getNode(ISD::TokenFactor, DL, MVT::Other, Lo, Hi);
 }
 
 SDValue C166TargetLowering::LowerFormalArguments(
@@ -430,7 +464,7 @@ SDValue C166TargetLowering::LowerCall(TargetLowering::CallLoweringInfo &CLI,
       StackPtr = DAG.getCopyFromReg(Chain, DL, C166::R0, MVT::i16);
     SDValue Addr =
         DAG.getNode(ISD::ADD, DL, MVT::i16, StackPtr,
-                    DAG.getIntPtrConstant(VA.getLocMemOffset(), DL));
+                    DAG.getConstant(VA.getLocMemOffset(), DL, MVT::i16));
     MemOpChains.push_back(DAG.getStore(Chain, DL, Arg, Addr,
                                        MachinePointerInfo()));
   }
@@ -698,45 +732,46 @@ SDValue C166TargetLowering::lowerFarStore(StoreSDNode *ST,
 SDValue C166TargetLowering::lowerAddrSpaceCast(SDValue Op,
                                                SelectionDAG &DAG) const {
   auto *N = cast<AddrSpaceCastSDNode>(Op);
+  // Every near space is 0 here, every far data space 2 (all far data
+  // pointers have one layout); far functions (3) do not convert.
+  const DataLayout &Layout = DAG.getDataLayout();
   unsigned Src = N->getSrcAddressSpace(), Dst = N->getDestAddressSpace();
-  if (Src == 1)
-    Src = 2;
-  if (Dst == 1)
-    Dst = 2;
-  SDValue P = N->getOperand(0);
+  if (Src == 3 || Dst == 3) {
+    if (Src == Dst)
+      return N->getOperand(0);
+    report_fatal_error("C166: a function pointer cannot be converted to a "
+                       "data pointer");
+  }
+  Src = C166::isFarAS(Layout, Src) ? 2 : 0;
+  Dst = C166::isFarAS(Layout, Dst) ? 2 : 0;
+  if (Src == 0 && Dst == 0)
+    return N->getOperand(0);
+  if (Dst == 0)
+    report_fatal_error("C166: a _far or _huge pointer cannot be made near");
+  if (Src == 2)
+    return N->getOperand(0);
   SDLoc DL(Op);
+  auto [Off, Seg] = nearToFar(N->getOperand(0), DAG, DL);
+  return DAG.getNode(ISD::BUILD_PAIR, DL, MVT::i32, Off, Seg);
+}
+
+/// A near pointer as a far one (segment offset, segment): the page of its
+/// DPP and the low 14 bits.
+static std::pair<SDValue, SDValue> nearToFar(SDValue P, SelectionDAG &DAG,
+                                             const SDLoc &DL) {
   auto C = [&](uint64_t V) { return DAG.getConstant(V, DL, MVT::i16); };
   auto Node = [&](unsigned Opc, SDValue A, SDValue B) {
     return DAG.getNode(Opc, DL, MVT::i16, A, B);
   };
-  if (Dst == 0)
-    report_fatal_error("C166: a _far or _huge pointer cannot be made near");
-  SDValue Off14, Page;
-  if (Src == 0) {
-    SDValue DPPAddr =
-        Node(ISD::ADD, Node(ISD::AND, Node(ISD::SRL, P, C(13)), C(6)),
-             C(0xFE00));
-    Page = DAG.getLoad(MVT::i16, DL, DAG.getEntryNode(), DPPAddr,
-                       MachinePointerInfo());
-    Off14 = Node(ISD::AND, P, C(0x3FFF));
-  } else {
-    auto [Lo, Hi] = DAG.SplitScalar(P, DL, MVT::i16, MVT::i16);
-    if (Src == Dst)
-      return P;
-    if (Src == 1) {
-      Off14 = Node(ISD::AND, Lo, C(0x3FFF));
-      Page = Hi;
-    } else {
-      Off14 = Node(ISD::AND, Lo, C(0x3FFF));
-      Page = Node(ISD::OR, Node(ISD::SHL, Hi, C(2)), Node(ISD::SRL, Lo, C(14)));
-    }
-  }
-  if (Dst == 1)
-    return DAG.getNode(ISD::BUILD_PAIR, DL, MVT::i32, Off14, Page);
+  SDValue DPPAddr =
+      Node(ISD::ADD, Node(ISD::AND, Node(ISD::SRL, P, C(13)), C(6)), C(0xFE00));
+  SDValue Page = DAG.getLoad(MVT::i16, DL, DAG.getEntryNode(), DPPAddr,
+                             MachinePointerInfo());
+  SDValue Off14 = Node(ISD::AND, P, C(0x3FFF));
   SDValue Seg = Node(ISD::SRL, Page, C(2));
   SDValue Off = Node(ISD::OR, Node(ISD::SHL, Node(ISD::AND, Page, C(3)), C(14)),
                      Off14);
-  return DAG.getNode(ISD::BUILD_PAIR, DL, MVT::i32, Off, Seg);
+  return {Off, Seg};
 }
 
 void C166TargetLowering::ReplaceNodeResults(SDNode *N,
@@ -745,7 +780,7 @@ void C166TargetLowering::ReplaceNodeResults(SDNode *N,
   switch (N->getOpcode()) {
   case ISD::LOAD: {
     auto *LD = cast<LoadSDNode>(N);
-    if (LD->getAddressSpace() == 0)
+    if (LD->getBasePtr().getValueType() != MVT::i32)
       return; // the usual expansion into word loads
     SDValue Chain;
     Results.push_back(lowerFarLoad(LD, DAG, Chain));

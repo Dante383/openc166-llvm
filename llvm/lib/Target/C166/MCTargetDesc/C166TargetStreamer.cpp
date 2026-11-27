@@ -128,6 +128,11 @@ static KeilSection classify(const MCSection *Section,
   return {"C166_DATA", "DATA WORD PUBLIC 'CNEAR'"};
 }
 
+bool C166::isRomSection(const MCSection &Section) {
+  std::string A = classify(&Section, "").Attributes;
+  return StringRef(A).starts_with("CODE") || StringRef(A).ends_with("ROM'");
+}
+
 void C166TargetAsmStreamer::changeSection(const MCSection *CurSection,
                                           MCSection *Section,
                                           uint32_t SubSection,

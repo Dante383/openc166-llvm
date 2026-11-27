@@ -516,6 +516,14 @@ public:
     return false;
   }
 
+  /// Print NumBytes zero bytes in Section, for assemblers whose zero
+  /// directive (ZeroDirective) only reserves space in some sections. Return
+  /// false to use ZeroDirective.
+  virtual bool printZeroFill(raw_ostream &OS, const MCSection *Section,
+                             uint64_t NumBytes) const {
+    return false;
+  }
+
   /// Print an alignment directive in the target's own syntax, for assemblers
   /// that do not understand .p2align. Return false to use the default.
   virtual bool printAlignmentDirective(raw_ostream &OS, Align Alignment,

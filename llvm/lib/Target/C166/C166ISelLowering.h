@@ -18,6 +18,17 @@ class C166Subtarget;
 
 class C166TargetLowering : public TargetLowering {
 public:
+  /// Shift amounts are 16-bit even when default pointers are 32-bit (far
+  /// data), which is what the default would go by.
+  MVT getScalarShiftAmountTy(const DataLayout &, EVT) const override {
+    return MVT::i16;
+  }
+  /// Comparisons give a word, too (the default goes by the pointer size).
+  EVT getSetCCResultType(const DataLayout &, LLVMContext &,
+                         EVT) const override {
+    return MVT::i16;
+  }
+
   C166TargetLowering(const TargetMachine &TM, const C166Subtarget &STI);
 
   SDValue LowerOperation(SDValue Op, SelectionDAG &DAG) const override;

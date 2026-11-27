@@ -5,6 +5,8 @@
 // RUN:   -o out.hex 2>&1 | FileCheck --check-prefix=NOSTART %s
 // RUN: %clang --target=c166 -nostdlib -### %s -o out.hex 2>&1 \
 // RUN:   | FileCheck --check-prefix=NOSTD %s
+// RUN: env OPENC166_RUNTIME=/rt %clang --target=c166 -mabi=large -### %s \
+// RUN:   -o out.hex 2>&1 | FileCheck --check-prefix=LARGE %s
 
 // "clang -c" writes an A166 module (the back end writes assembly for an
 // object), and linking runs openc166 on the modules, with openc166's
@@ -17,3 +19,6 @@
 // RT: openc166" "/rt{{/|\\\\}}cstart.a66" "{{.*}}.o" "--lib" "/rt{{/|\\\\}}lib" "-o" "out.hex"
 // NOSTART: openc166" "{{.*}}.o" "--lib" "/rt{{/|\\\\}}lib" "-o" "out.hex"
 // NOSTD: openc166" "{{.*}}.o" "-o" "out.hex"
+// Other memory models: their own library, and their own startup code where
+// they have one (large has none: small's).
+// LARGE: openc166" "/rt{{/|\\\\}}cstart.a66" "{{.*}}.o" "--lib" "/rt{{/|\\\\}}large{{/|\\\\}}lib" "-o" "out.hex"

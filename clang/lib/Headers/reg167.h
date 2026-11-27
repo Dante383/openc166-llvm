@@ -16,7 +16,8 @@
 /* An _sfr whose bits BSET and BCLR can address (P3 |= 0x0400 is BSET P3.10). */
 #ifndef __C166_SFRBA
 #define __C166_SFRBA \
-  extern volatile unsigned int __attribute__((section(".c166.sfrba")))
+  extern volatile unsigned int \
+      __attribute__((address_space(4), section(".c166.sfrba")))
 #endif
 
 _esfr PT0; /* F030H */

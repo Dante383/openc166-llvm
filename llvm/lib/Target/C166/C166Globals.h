@@ -15,6 +15,7 @@
 #define LLVM_LIB_TARGET_C166_C166GLOBALS_H
 
 #include "llvm/ADT/StringRef.h"
+#include "llvm/IR/DataLayout.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/GlobalObject.h"
 #include "llvm/IR/GlobalValue.h"
@@ -96,9 +97,36 @@ inline std::optional<int> interruptNumber(const Function &F) {
 }
 
 /// Code is far (CALLS/RETS, 32-bit function pointers in address space 3)
-/// unless the memory model is tiny (program address space 0).
+/// in the small and large memory models.
+inline bool farCodeModel(const DataLayout &DL) {
+  return DL.getProgramAddressSpace() == 3;
+}
 inline bool farCodeModel(const Module &M) {
-  return M.getDataLayout().getProgramAddressSpace() != 0;
+  return farCodeModel(M.getDataLayout());
+}
+
+/// Data is far (unqualified pointers are 32-bit, variables in the huge
+/// sections) in the medium and large memory models.
+inline bool farDataModel(const DataLayout &DL) {
+  return DL.getPointerSizeInBits(0) == 32;
+}
+inline bool farDataModel(const Module &M) {
+  return farDataModel(M.getDataLayout());
+}
+
+/// Every model but tiny: A166's $SEGMENTED mode.
+inline bool segmentedModel(const DataLayout &DL) {
+  return farCodeModel(DL) || farDataModel(DL);
+}
+inline bool segmentedModel(const Module &M) {
+  return segmentedModel(M.getDataLayout());
+}
+
+/// Whether pointers into address space AS are 32-bit far ones (_far,
+/// _huge, far functions, and unqualified ones with far data) rather than
+/// near 16-bit ones (address space 4, and unqualified ones with near data).
+inline bool isFarAS(const DataLayout &DL, unsigned AS) {
+  return DL.getPointerSizeInBits(AS) == 32;
 }
 
 /// Whether calls to F are CALLA/CALLR and it returns with RET: always in

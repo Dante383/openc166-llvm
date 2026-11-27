@@ -27,9 +27,13 @@ class LLVM_LIBRARY_VISIBILITY C166TargetInfo : public TargetInfo {
   static const char *const GCCRegNames[];
 
 public:
-  /// The memory model, as the ABI name: "small" (the default, TASKING's
-  /// small model: far code, near data) or "tiny" (near code and data).
+  /// The memory model, as the ABI name, as in TASKING: "tiny" (near code
+  /// and data), "small" (the default: far code, near data), "medium" (near
+  /// code, far data), "large" (far code, far data).
   std::string ABI = "small";
+
+  bool farData() const { return ABI == "medium" || ABI == "large"; }
+  bool farCode() const { return ABI == "small" || ABI == "large"; }
 
   C166TargetInfo(const llvm::Triple &Triple, const TargetOptions &)
       : TargetInfo(Triple) {
@@ -63,13 +67,18 @@ public:
   /// Far code (CALLS/RETS, 32-bit function pointers in address space 3)
   /// except in the tiny model.
   void setModel() {
-    ProgramAddrSpace = ABI == "tiny" ? 0 : 3;
+    ProgramAddrSpace = farCode() ? 3 : farData() ? 4 : 0;
+    // Far data: unqualified pointers are 32-bit far ones.
+    PointerWidth = farData() ? 32 : 16;
+    IntPtrType = farData() ? SignedLong : SignedInt;
+    PtrDiffType = farData() ? SignedLong : SignedInt;
     resetDataLayout();
   }
 
   StringRef getABI() const override { return ABI; }
   bool setABI(const std::string &Name) override {
-    if (Name != "small" && Name != "tiny")
+    if (Name != "small" && Name != "tiny" && Name != "medium" &&
+        Name != "large")
       return false;
     ABI = Name;
     setModel();
@@ -94,29 +103,35 @@ public:
   // _far is address space 1 (page offset, page number) and _huge/_shuge
   // address space 2 (segment offset, segment): 32-bit pointers, low word
   // first, as in TASKING C166.
-  // Address space 3 holds far functions: segment offset, segment.
-  static bool isFarOrHuge(LangAS AS) {
-    return isTargetAddressSpace(AS) && (toTargetAddressSpace(AS) == 1 ||
-                                        toTargetAddressSpace(AS) == 2 ||
-                                        toTargetAddressSpace(AS) == 3);
+  // Address spaces: 1 _far, 2 _huge, 3 far functions (32-bit); 4 near
+  // (16-bit): the stack, SFRs, bits. The default one is near or far by the
+  // model.
+  static unsigned targetAS(LangAS AS) {
+    return isTargetAddressSpace(AS) ? toTargetAddressSpace(AS) : 0;
+  }
+  bool isFar(LangAS AS) const {
+    unsigned N = targetAS(AS);
+    return N == 1 || N == 2 || N == 3 || (N == 0 && farData());
   }
   uint64_t getPointerWidthV(LangAS AS) const override {
-    return isFarOrHuge(AS) ? 32 : 16;
+    return isFar(AS) ? 32 : 16;
   }
   uint64_t getPointerAlignV(LangAS AS) const override { return 16; }
   IntType getPtrDiffTypeV(LangAS AS) const override {
-    return isFarOrHuge(AS) ? SignedLong : SignedInt;
+    return isFar(AS) ? SignedLong : SignedInt;
   }
 
-  // A near pointer converts to _far and _huge, a _far one to _huge.
+  // A near pointer converts to a far one; all far data pointers (_far,
+  // _huge, and default ones with far data) have one layout and convert into
+  // each other; near ones (default ones with near data, and address space
+  // 4) likewise.
   bool isAddressSpaceSupersetOf(LangAS A, LangAS B) const override {
-    auto Num = [](LangAS AS) -> unsigned {
-      return isTargetAddressSpace(AS) ? toTargetAddressSpace(AS) : 0;
-    };
     if (A == B)
       return true;
-    unsigned NA = Num(A), NB = Num(B);
-    return (NA == 2 && (NB == 0 || NB == 1)) || (NA == 1 && NB == 0);
+    unsigned NA = targetAS(A), NB = targetAS(B);
+    if (NA == 3 || NB == 3)
+      return false;
+    return isFar(A) || !isFar(B);
   }
 
   ArrayRef<const char *> getGCCRegNames() const override;

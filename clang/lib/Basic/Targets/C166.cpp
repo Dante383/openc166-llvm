@@ -27,7 +27,7 @@ void C166TargetInfo::getTargetDefines(const LangOptions &Opts,
   // TASKING C166/ST10 Classic (C compiler manual v8.9, section 3.5).
   Builder.defineMacro("_C166", "89");
   Builder.defineMacro("_CPUTYPE", "0x167");
-  Builder.defineMacro("_MODEL", ABI == "tiny" ? "'t'" : "'s'");
+  Builder.defineMacro("_MODEL", "'" + std::string(1, ABI[0]) + "'");
   Builder.defineMacro("_USMLIB", "_nousm");
   // -mdouble=32 (TASKING's -F) makes double the same as float.
   if (getDoubleWidth() == 32)
@@ -47,17 +47,19 @@ void C166TargetInfo::getTargetDefines(const LangOptions &Opts,
   //   .c166.interrupt.N  an interrupt function for vector N
   Builder.defineMacro("_sfr",
                       "extern volatile unsigned int "
-                      "__attribute__((section(\".c166.sfr\")))");
+                      "__attribute__((address_space(4), section(\".c166.sfr\")))");
   Builder.defineMacro("_esfr", "_sfr");
   Builder.defineMacro("_xsfr", "_sfr");
   Builder.defineMacro("_sfrbit", "extern volatile _Bool "
-                                 "__attribute__((section(\".c166.bit\")))");
+                                 "__attribute__((address_space(4), "
+                                 "section(\".c166.bit\")))");
   Builder.defineMacro("_esfrbit", "_sfrbit");
   Builder.defineMacro("_atbit(name, offset)", "__asm__(#name \".\" #offset)");
   Builder.defineMacro("_bit", "_Bool");
   Builder.defineMacro("_bitword",
                       "volatile unsigned int "
-                      "__attribute__((section(\".c166.bitword\")))");
+                      "__attribute__((address_space(4), "
+                      "section(\".c166.bitword\")))");
   Builder.defineMacro("_at(address)",
                       "__attribute__((section(\".c166.at.\" #address)))");
   Builder.defineMacro("_interrupt(number)",
@@ -71,9 +73,10 @@ void C166TargetInfo::getTargetDefines(const LangOptions &Opts,
   // Data is near in the tiny and small models. On a function, _near means
   // CALLA/RET instead of CALLS/RETS: the back end reads the mark.
   Builder.defineMacro("_near", "__attribute__((section(\".c166.near\")))");
-  Builder.defineMacro("_system", "");
-  Builder.defineMacro("_iram", "");
-  Builder.defineMacro("_bita", "");
+  // SFRs, bits, the internal RAM: near (address space 4) in every model.
+  Builder.defineMacro("_system", "__attribute__((address_space(4)))");
+  Builder.defineMacro("_iram", "__attribute__((address_space(4)))");
+  Builder.defineMacro("_bita", "__attribute__((address_space(4)))");
   // _far and _huge pointers, address spaces 1 and 2 (32-bit). _shuge
   // objects may be larger than 64 KB; huge pointer arithmetic is 32-bit, so
   // it is the same as _huge here.

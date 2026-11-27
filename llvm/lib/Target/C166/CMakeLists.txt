@@ -32,6 +32,7 @@ add_llvm_target(C166CodeGen
   CodeGenTypes
   Core
   MC
+  ScalarOpts
   SelectionDAG
   Support
   Target

@@ -3,7 +3,7 @@
 
 // Types follow TASKING C166 Classic, small memory model.
 
-// CHECK: target datalayout = "e-m:o-P3-p:16:16-p1:32:16-p2:32:16-p3:32:16-i32:16-i64:16-f32:16-f64:16-a:8-n8:16-S16"
+// CHECK: target datalayout = "e-m:o-P3-p:16:16-p1:32:16-p2:32:16-p3:32:16-p4:16:16-i32:16-i64:16-f32:16-f64:16-a:8-n8:16-S16"
 // CHECK: target triple = "c166"
 
 int i_size = sizeof(int);       // CHECK: @i_size = global i16 2
@@ -18,6 +18,21 @@ int fn_size = sizeof(void (*)(void)); // CHECK: @fn_size = global i16 4
 
 // CHECK: define{{.*}} i16 @add(i16 noundef %a, i16 noundef %b){{.*}} addrspace(3)
 int add(int a, int b) { return a + b; }
+
+// Far data (medium, large): unqualified pointers are 32-bit; locals are
+// near (address space 4); medium has near functions in address space 4.
+// RUN: %clang_cc1 -triple c166 -target-abi medium -emit-llvm -o - %s \
+// RUN:   | FileCheck --check-prefix=MEDIUM %s
+// RUN: %clang_cc1 -triple c166 -target-abi large -emit-llvm -o - %s \
+// RUN:   | FileCheck --check-prefix=LARGE %s
+// MEDIUM: target datalayout = "e-m:o-P4-A4-p:32:16-
+// MEDIUM: @p_size = global i16 4
+// MEDIUM: @fn_size = global i16 2
+// MEDIUM: define{{.*}} i16 @add(i16 noundef %a, i16 noundef %b){{.*}} addrspace(4)
+// LARGE: target datalayout = "e-m:o-P3-A4-p:32:16-
+// LARGE: @p_size = global i16 4
+// LARGE: @fn_size = global i16 4
+// LARGE: define{{.*}} i16 @add(i16 noundef %a, i16 noundef %b){{.*}} addrspace(3)
 
 // DEFS: #define _C166 89
 // DEFS: #define __C166__ 1

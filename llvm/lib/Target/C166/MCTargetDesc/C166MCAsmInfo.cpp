@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "C166MCAsmInfo.h"
+#include "C166TargetStreamer.h"
 #include "C166MCExpr.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/MC/MCExpr.h"
@@ -48,6 +49,22 @@ C166MCAsmInfo::C166MCAsmInfo(const Triple &TT, const MCTargetOptions &Options)
   UseIntegratedAssembler = false;
   SupportsDebugInformation = false;
   ExceptionsType = ExceptionHandling::None;
+}
+
+/// DSB only reserves space: in ROM, zeros (in an initial value or a
+/// constant) must be bytes.
+bool C166MCAsmInfo::printZeroFill(raw_ostream &OS, const MCSection *Section,
+                                  uint64_t NumBytes) const {
+  if (!Section || !C166::isRomSection(*Section))
+    return false;
+  for (uint64_t I = 0; I < NumBytes; I += 16) {
+    if (I)
+      OS << '\n';
+    OS << "\tDB\t0";
+    for (uint64_t J = I + 1; J < std::min(I + 16, NumBytes); ++J)
+      OS << ",0";
+  }
+  return true;
 }
 
 bool C166MCAsmInfo::printAlignmentDirective(raw_ostream &OS, Align Alignment,

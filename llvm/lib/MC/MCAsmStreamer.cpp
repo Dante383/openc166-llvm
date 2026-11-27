@@ -1565,6 +1565,12 @@ void MCAsmStreamer::emitFill(const MCExpr &NumBytes, uint64_t FillValue,
   if (IsAbsolute && IntNumBytes == 0)
     return;
 
+  if (IsAbsolute && FillValue == 0 &&
+      MAI->printZeroFill(OS, getCurrentSectionOnly(), IntNumBytes)) {
+    EmitEOL();
+    return;
+  }
+
   if (const char *ZeroDirective = MAI->getZeroDirective()) {
     if (!MAI->isAIX() || FillValue == 0) {
       // FIXME: Emit location directives

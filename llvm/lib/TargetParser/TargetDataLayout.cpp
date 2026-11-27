@@ -592,17 +592,27 @@ std::string Triple::computeDataLayout(StringRef ABIName) const {
     return computeMipsDataLayout(*this, ABIName);
   case Triple::msp430:
     return "e-m:e-p:16:16-i32:16-i64:16-f32:16-f64:16-a:8-n8:16-S16";
-  case Triple::c166:
+  case Triple::c166: {
     // Mach-O style mangling gives C names the leading underscore that
-    // TASKING C166 gives them (main -> _main).
-    // _far and _huge pointers (address spaces 1 and 2) are 32 bits.
-    // Functions are far (address space 3, segment offset and segment)
-    // except in the tiny model.
+    // TASKING C166 gives them (main -> _main). The memory model is the ABI
+    // name, as in TASKING:
+    //   tiny    near code, near data
+    //   small   far code (address space 3), near data (the default)
+    //   medium  near code, far data
+    //   large   far code, far data
+    // Far data and _far/_huge pointers (address spaces 0, 1, 2) are 32-bit
+    // segment offset and segment; address space 4 is near (16-bit): the
+    // stack, SFRs, bits; address space 3 holds far functions.
+    StringRef Common = "-p1:32:16-p2:32:16-p3:32:16-p4:16:16-i32:16-i64:16-"
+                       "f32:16-f64:16-a:8-n8:16-S16";
     if (ABIName == "tiny")
-      return "e-m:o-p:16:16-p1:32:16-p2:32:16-i32:16-i64:16-f32:16-f64:16-a:8-"
-             "n8:16-S16";
-    return "e-m:o-P3-p:16:16-p1:32:16-p2:32:16-p3:32:16-i32:16-i64:16-f32:16-"
-           "f64:16-a:8-n8:16-S16";
+      return ("e-m:o-p:16:16" + Common).str();
+    if (ABIName == "medium")
+      return ("e-m:o-P4-A4-p:32:16" + Common).str();
+    if (ABIName == "large")
+      return ("e-m:o-P3-A4-p:32:16" + Common).str();
+    return ("e-m:o-P3-p:16:16" + Common).str();
+  }
   case Triple::ppc:
   case Triple::ppcle:
   case Triple::ppc64:

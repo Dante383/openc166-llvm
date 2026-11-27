@@ -106,7 +106,7 @@ bool C166AsmPrinter::doInitialization(Module &M) {
           static_cast<C166TargetAsmStreamer *>(OutStreamer->getTargetStreamer()))
   {
     TS->setModuleName(M.getSourceFileName());
-    TS->setSegmented(C166::farCodeModel(M));
+    TS->setSegmented(C166::segmentedModel(M));
   }
   return AsmPrinter::doInitialization(M);
 }
@@ -194,11 +194,12 @@ MCOperand C166AsmPrinter::lowerOperand(const MachineOperand &MO) {
     return lowerSymbol(MO.getMBB()->getSymbol(), 0);
   case MachineOperand::MO_GlobalAddress: {
     MCOperand Op = lowerSymbol(symbolFor(MO.getGlobal()), MO.getOffset());
-    // Segmented (far code): near data by its address in the first 64 KB.
+    // Segmented: near data by its address in the first 64 KB.
     const GlobalValue *GV = MO.getGlobal();
     if (MO.getTargetFlags() == C166::MO_NONE &&
-        C166::farCodeModel(*GV->getParent()) && !isa<Function>(GV) &&
-        GV->getAddressSpace() == 0 && !C166::isSFR(GV) && !C166::isBit(GV))
+        C166::segmentedModel(*GV->getParent()) && !isa<Function>(GV) &&
+        !C166::isFarAS(GV->getDataLayout(), GV->getAddressSpace()) &&
+        !C166::isSFR(GV) && !C166::isBit(GV))
       return MCOperand::createExpr(
           MCSpecifierExpr::create(Op.getExpr(), C166MCExpr::SOF, OutContext));
     static const C166MCExpr::Specifier Spec[] = {
@@ -393,6 +394,20 @@ bool C166AsmPrinter::expandPseudo(const MachineInstr *MI) {
     emit(Add ? C166::ADDCrr : C166::SUBCrr, {Op(1), Op(5)});
     return true;
   }
+  case C166::ADD32ri:
+  case C166::SUB32ri: {
+    bool Add = MI->getOpcode() == C166::ADD32ri;
+    auto Imm = [&](unsigned I) {
+      return MCOperand::createImm(MI->getOperand(I).getImm() & 0xFFFF);
+    };
+    if ((MI->getOperand(4).getImm() & 0xFFFF) == 0) {
+      emit(Add ? C166::ADDri : C166::SUBri, {Op(1), Op(1), Imm(5)});
+      return true;
+    }
+    emit(Add ? C166::ADDri : C166::SUBri, {Op(0), Op(0), Imm(4)});
+    emit(Add ? C166::ADDCri : C166::SUBCri, {Op(1), Imm(5)});
+    return true;
+  }
   case C166::MUL16:
   case C166::MULHS16:
   case C166::MULHU16: {
@@ -474,8 +489,11 @@ void C166AsmPrinter::emitGlobalVariable(const GlobalVariable *GV) {
   // storage.
   if (C166::isBit(GV) || C166::isSFR(GV))
     return;
-  if (GV->getAddressSpace() != 0 && !GV->isDeclarationForLinker() &&
-      GV->hasInitializer()) {
+  // _far and _huge variables, and with far data unqualified ones (unless
+  // _near or placed by _at() or a section).
+  if (C166::isFarAS(GV->getDataLayout(), GV->getAddressSpace()) &&
+      !GV->isDeclarationForLinker() && GV->hasInitializer() &&
+      (GV->getAddressSpace() != 0 || !GV->hasSection())) {
     emitFarVariable(GV);
     return;
   }
@@ -534,7 +552,7 @@ void C166AsmPrinter::emitGlobalVariable(const GlobalVariable *GV) {
 ///   _far:  C166_FDATA, C166_FDATA_INIT, C166_FBSS, MODULE_FC (DATA/CONST)
 void C166AsmPrinter::emitFarVariable(const GlobalVariable *GV) {
   // As in TASKING: the tiny model has no far data.
-  if (!C166::farCodeModel(*GV->getParent()))
+  if (!C166::segmentedModel(*GV->getParent()))
     report_fatal_error("C166: _far and _huge variables need the small "
                        "memory model, not the tiny one");
   const DataLayout &DL = GV->getDataLayout();
@@ -608,7 +626,8 @@ const MCExpr *C166AsmPrinter::lowerConstant(const Constant *CV,
   // A 32-bit pointer (far function, _far or _huge variable, maybe plus an
   // offset) in data: two words.
   if (CV->getType()->isPointerTy() &&
-      CV->getType()->getPointerAddressSpace() != 0) {
+      C166::isFarAS(getDataLayout(),
+                    CV->getType()->getPointerAddressSpace())) {
     const DataLayout &DL = getDataLayout();
     APInt Off(DL.getIndexTypeSizeInBits(CV->getType()), 0);
     const Value *Base = CV->stripAndAccumulateConstantOffsets(DL, Off, true);

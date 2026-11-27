@@ -43,6 +43,12 @@ public:
   void finish() override;
 };
 
+namespace C166 {
+/// Whether the A166 section for Section is in ROM (code, constants and
+/// initial values), where data must be bytes rather than reserved space.
+bool isRomSection(const MCSection &Section);
+} // namespace C166
+
 } // namespace llvm
 
 #endif // LLVM_LIB_TARGET_C166_MCTARGETDESC_C166TARGETSTREAMER_H

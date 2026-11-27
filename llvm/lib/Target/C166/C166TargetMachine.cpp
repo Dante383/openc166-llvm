@@ -10,7 +10,12 @@
 #include "C166.h"
 #include "C166MachineFunctionInfo.h"
 #include "TargetInfo/C166TargetInfo.h"
+#include "C166Globals.h"
 #include "llvm/CodeGen/Passes.h"
+#include "llvm/IR/IRBuilder.h"
+#include "llvm/IR/InstIterator.h"
+#include "llvm/IR/IntrinsicInst.h"
+#include "llvm/Transforms/Scalar.h"
 #include "llvm/CodeGen/TargetLoweringObjectFileImpl.h"
 #include "llvm/CodeGen/TargetPassConfig.h"
 #include "llvm/MC/TargetRegistry.h"
@@ -59,6 +64,68 @@ bool C166TargetMachine::addPassesToEmitFile(
 
 namespace {
 
+/// With far data, Clang makes the address of a local va_list far, and
+/// va_start, va_arg and va_end take it in that form; InferAddressSpaces
+/// does not look into them. Give them the near local itself. va_arg itself
+/// becomes loads and a store here (the va_list is a far pointer to the
+/// next argument, which moves on by the argument's size in words): the
+/// SelectionDAG would make it with 32-bit nodes after type legalisation.
+class C166NearVAList : public FunctionPass {
+public:
+  static char ID;
+  C166NearVAList() : FunctionPass(ID) {}
+  StringRef getPassName() const override { return "C166 near va_list"; }
+
+  bool runOnFunction(Function &F) override {
+    bool Changed = false;
+    auto Near = [](Value *V) -> Value * {
+      if (auto *C = dyn_cast<AddrSpaceCastInst>(V))
+        if (C->getSrcAddressSpace() == 4)
+          return C->getPointerOperand();
+      return nullptr;
+    };
+    for (Instruction &I : make_early_inc_range(instructions(F))) {
+      if (auto *VA = dyn_cast<VAArgInst>(&I)) {
+        Value *P = VA->getPointerOperand();
+        if (Value *N = Near(P))
+          P = N;
+        const DataLayout &DL = F.getDataLayout();
+        IRBuilder<> B(VA);
+        Type *PtrTy = B.getPtrTy(0);
+        Value *Arg = B.CreateAlignedLoad(PtrTy, P, Align(2));
+        Value *V = B.CreateAlignedLoad(VA->getType(), Arg, Align(2));
+        uint64_t Size = alignTo(DL.getTypeStoreSize(VA->getType()), 2);
+        B.CreateAlignedStore(B.CreateConstInBoundsGEP1_32(B.getInt8Ty(), Arg,
+                                                          Size),
+                             P, Align(2));
+        V->takeName(VA);
+        VA->replaceAllUsesWith(V);
+        VA->eraseFromParent();
+        Changed = true;
+        continue;
+      }
+      auto *II = dyn_cast<IntrinsicInst>(&I);
+      if (!II || (II->getIntrinsicID() != Intrinsic::vastart &&
+                  II->getIntrinsicID() != Intrinsic::vaend &&
+                  II->getIntrinsicID() != Intrinsic::vacopy))
+        continue;
+      // vacopy(dst, src) has one pointer type for both: both must be near.
+      SmallVector<Value *, 2> Args;
+      for (Value *A : II->args())
+        if (Value *P = Near(A))
+          Args.push_back(P);
+      if (Args.size() != II->arg_size())
+        continue;
+      IRBuilder<> B(II);
+      B.CreateIntrinsic(II->getIntrinsicID(), {Args[0]->getType()}, Args);
+      II->eraseFromParent();
+      Changed = true;
+    }
+    return Changed;
+  }
+};
+char C166NearVAList::ID = 0;
+
 class C166PassConfig : public TargetPassConfig {
 public:
   C166PassConfig(C166TargetMachine &TM, PassManagerBase &PM)
@@ -66,6 +133,17 @@ public:
 
   C166TargetMachine &getC166TargetMachine() const {
     return getTM<C166TargetMachine>();
+  }
+
+  // With far data, unqualified pointers are far, and Clang makes the
+  // address of a local (address space 4) far as soon as it is taken. Where
+  // the pointer is only used to access the local, use the near one.
+  void addIRPasses() override {
+    if (C166::farDataModel(TM->createDataLayout())) {
+      addPass(new C166NearVAList());
+      addPass(createInferAddressSpacesPass(0));
+    }
+    TargetPassConfig::addIRPasses();
   }
 
   bool addInstSelector() override {

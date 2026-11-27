@@ -344,6 +344,8 @@ defm ROR  : Shift<"ROR",  rotr>;
 // pseudo instruction until it is printed.
 def ADDCrr : C166Inst<2, (outs), (ins GPR:$a, GPR:$b), "ADDC\t$a, $b", []>;
 def SUBCrr : C166Inst<2, (outs), (ins GPR:$a, GPR:$b), "SUBC\t$a, $b", []>;
+def ADDCri : C166Inst<4, (outs), (ins GPR:$a, imm16:$b), "ADDC\t$a, #$b", []>;
+def SUBCri : C166Inst<4, (outs), (ins GPR:$a, imm16:$b), "SUBC\t$a, #$b", []>;
 let Constraints = "$alo = $lo, $ahi = $hi", Defs = [PSW] in {
 let isCommutable = 1 in
 def ADD32 : C166Pseudo<(outs GPR:$lo, GPR:$hi),
@@ -356,6 +358,18 @@ def SUB32 : C166Pseudo<(outs GPR:$lo, GPR:$hi),
                        [(set GPR:$lo, GPR:$hi,
                              (C166sub32 GPR:$alo, GPR:$ahi, GPR:$blo,
                                         GPR:$bhi))]>;
+// With a constant: ADD lo, #n; ADDC hi, #m (only ADD hi, #m when n is 0),
+// as for pointer + offset with 32-bit pointers.
+def ADD32ri : C166Pseudo<(outs GPR:$lo, GPR:$hi),
+                         (ins GPR:$alo, GPR:$ahi, imm16:$blo, imm16:$bhi), "",
+                         [(set GPR:$lo, GPR:$hi,
+                               (C166add32 GPR:$alo, GPR:$ahi, imm:$blo,
+                                          imm:$bhi))]>;
+def SUB32ri : C166Pseudo<(outs GPR:$lo, GPR:$hi),
+                         (ins GPR:$alo, GPR:$ahi, imm16:$blo, imm16:$bhi), "",
+                         [(set GPR:$lo, GPR:$hi,
+                               (C166sub32 GPR:$alo, GPR:$ahi, imm:$blo,
+                                          imm:$bhi))]>;
 }
 
 // Read-modify-write on memory: mem := mem op Rs, and bits of bit-addressable
