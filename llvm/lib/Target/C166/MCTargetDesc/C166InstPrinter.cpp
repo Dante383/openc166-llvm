@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "C166InstPrinter.h"
+#include "C166CondCode.h"
 #include "llvm/MC/MCAsmInfo.h"
 #include "llvm/MC/MCExpr.h"
 #include "llvm/MC/MCInst.h"
@@ -54,4 +55,45 @@ void C166InstPrinter::printImm16(const MCInst *MI, unsigned OpNo,
     return;
   }
   printOperand(MI, OpNo, O);
+}
+
+// [Rw] or [Rw+#data16]; the offset is printed unsigned, as A166 wants it.
+void C166InstPrinter::printMemOperand(const MCInst *MI, unsigned OpNo,
+                                      raw_ostream &O) {
+  const MCOperand &Base = MI->getOperand(OpNo);
+  const MCOperand &Disp = MI->getOperand(OpNo + 1);
+  O << '[';
+  printRegName(O, Base.getReg());
+  if (Disp.isImm()) {
+    if (static_cast<uint16_t>(Disp.getImm()) != 0)
+      O << "+#" << static_cast<uint16_t>(Disp.getImm());
+  } else {
+    O << "+#";
+    MAI.printExpr(O, *Disp.getExpr());
+  }
+  O << ']';
+}
+
+// A data address used directly: a number or a symbol, without '#'.
+void C166InstPrinter::printAbsAddr(const MCInst *MI, unsigned OpNo,
+                                   raw_ostream &O) {
+  const MCOperand &Op = MI->getOperand(OpNo);
+  if (Op.isImm())
+    O << static_cast<uint16_t>(Op.getImm());
+  else
+    MAI.printExpr(O, *Op.getExpr());
+}
+
+void C166InstPrinter::printCondCode(const MCInst *MI, unsigned OpNo,
+                                    raw_ostream &O) {
+  O << C166CC::name(MI->getOperand(OpNo).getImm());
+}
+
+// The low byte of R0..R7: R5 -> RL5.
+void C166InstPrinter::printLowByte(const MCInst *MI, unsigned OpNo,
+                                   raw_ostream &O) {
+  StringRef Name = getRegisterName(MI->getOperand(OpNo).getReg());
+  assert(Name.size() == 2 && Name[0] == 'R' && Name[1] < '8' &&
+         "byte access needs R0..R7");
+  O << "RL" << Name[1];
 }

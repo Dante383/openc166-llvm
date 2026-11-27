@@ -36,6 +36,19 @@ public:
   TargetLoweringObjectFile *getObjFileLowering() const override {
     return TLOF.get();
   }
+
+  MachineFunctionInfo *
+  createMachineFunctionInfo(BumpPtrAllocator &Allocator, const Function &F,
+                            const TargetSubtargetInfo *STI) const override;
+
+  /// An object file for C166 is A166 source: openc166 links modules as
+  /// source, and there is no OMF-166 writer. So an object file request
+  /// writes assembly, and "clang -c" works with openc166 as the linker.
+  bool addPassesToEmitFile(PassManagerBase &PM, raw_pwrite_stream &Out,
+                           raw_pwrite_stream *DwoOut, CodeGenFileType FileType,
+                           bool DisableVerify = true,
+                           MachineModuleInfoWrapperPass *MMIWP =
+                               nullptr) override;
 };
 
 } // namespace llvm

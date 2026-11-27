@@ -1,0 +1,66 @@
+//===-- C166CondCode.h - C166 condition codes -------------------*- C++ -*-===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+
+#ifndef LLVM_LIB_TARGET_C166_MCTARGETDESC_C166CONDCODE_H
+#define LLVM_LIB_TARGET_C166_MCTARGETDESC_C166CONDCODE_H
+
+#include "llvm/Support/ErrorHandling.h"
+
+namespace llvm {
+namespace C166CC {
+
+/// Conditions of JMP cc after CMP a, b, by their A166 names.
+enum CondCode {
+  EQ,
+  NE,
+  ULT,
+  ULE,
+  UGT,
+  UGE,
+  SLT,
+  SLE,
+  SGT,
+  SGE,
+};
+
+inline const char *name(unsigned CC) {
+  switch (CC) {
+  case EQ:  return "cc_EQ";
+  case NE:  return "cc_NE";
+  case ULT: return "cc_ULT";
+  case ULE: return "cc_ULE";
+  case UGT: return "cc_UGT";
+  case UGE: return "cc_UGE";
+  case SLT: return "cc_SLT";
+  case SLE: return "cc_SLE";
+  case SGT: return "cc_SGT";
+  case SGE: return "cc_SGE";
+  }
+  llvm_unreachable("unknown condition code");
+}
+
+inline CondCode reverse(unsigned CC) {
+  switch (CC) {
+  case EQ:  return NE;
+  case NE:  return EQ;
+  case ULT: return UGE;
+  case ULE: return UGT;
+  case UGT: return ULE;
+  case UGE: return ULT;
+  case SLT: return SGE;
+  case SLE: return SGT;
+  case SGT: return SLE;
+  case SGE: return SLT;
+  }
+  llvm_unreachable("unknown condition code");
+}
+
+} // namespace C166CC
+} // namespace llvm
+
+#endif // LLVM_LIB_TARGET_C166_MCTARGETDESC_C166CONDCODE_H

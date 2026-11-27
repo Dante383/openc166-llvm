@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "C166MCAsmInfo.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/raw_ostream.h"
 
@@ -55,4 +56,8 @@ bool C166MCAsmInfo::printAlignmentDirective(raw_ostream &OS, Align Alignment,
   if (Alignment.value() == 2)
     OS << "\tEVEN";
   return true;
+}
+
+bool C166MCAsmInfo::isAcceptableChar(char C) const {
+  return isAlnum(C) || C == '_' || C == '?';
 }

@@ -27,6 +27,9 @@ public:
     return nullptr;
   }
 
+  /// A166 names: letters, digits, '_' and '?'.
+  bool isAcceptableChar(char C) const override;
+
   bool printAlignmentDirective(raw_ostream &OS, Align Alignment,
                                std::optional<int64_t> Value,
                                unsigned ValueSize,

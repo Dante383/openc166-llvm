@@ -1,4 +1,4 @@
-//===-- C166ISelLowering.cpp - C166 DAG lowering -===//
+//===-- C166ISelLowering.cpp - C166 DAG lowering --------------------------===//
 //
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
@@ -8,11 +8,16 @@
 
 #include "C166ISelLowering.h"
 #include "C166.h"
+#include "C166MachineFunctionInfo.h"
 #include "C166SelectionDAGInfo.h"
 #include "C166Subtarget.h"
+#include "MCTargetDesc/C166CondCode.h"
 #include "llvm/CodeGen/CallingConvLower.h"
+#include "llvm/CodeGen/MachineFrameInfo.h"
 #include "llvm/CodeGen/MachineFunction.h"
+#include "llvm/CodeGen/MachineInstrBuilder.h"
 #include "llvm/CodeGen/MachineRegisterInfo.h"
+#include "llvm/IR/DerivedTypes.h"
 #include "llvm/Support/ErrorHandling.h"
 
 using namespace llvm;
@@ -22,9 +27,90 @@ using namespace llvm;
 #define GET_CALLING_CONV_IMPL
 #include "C166GenCallingConv.inc"
 
+//===----------------------------------------------------------------------===//
+// Calling convention
+//===----------------------------------------------------------------------===//
+
+static const MCPhysReg ArgRegs[] = {C166::R12, C166::R13, C166::R14,
+                                    C166::R15};
+
+/// Assigns one 16-bit argument part, by the rules of TASKING C166 Classic
+/// (C compiler manual v8.9, section 3.6):
+/// - the first words go in R12, R13, R14, R15;
+/// - an argument that does not fit in the registers left (a long when only
+///   R15 is free), a float/double and a struct passed by value go on the
+///   user stack, and so does every argument after them.
+static bool CC_C166(unsigned ValNo, MVT ValVT, MVT LocVT,
+                    CCValAssign::LocInfo LocInfo, ISD::ArgFlagsTy ArgFlags,
+                    Type *OrigTy, CCState &State) {
+  if (LocVT == MVT::i8) {
+    LocVT = MVT::i16;
+    if (ArgFlags.isSExt())
+      LocInfo = CCValAssign::SExt;
+    else if (ArgFlags.isZExt())
+      LocInfo = CCValAssign::ZExt;
+    else
+      LocInfo = CCValAssign::AExt;
+  }
+  if (ArgFlags.isByVal())
+    report_fatal_error("C166: structs passed by value are not supported yet");
+
+  bool Stack = State.getStackSize() != 0 ||
+               (OrigTy && OrigTy->isFloatingPointTy());
+  if (!Stack && ArgFlags.isSplit()) {
+    // The first part of an argument wider than a word: all of its words
+    // must fit in the registers that are left.
+    unsigned Words = 1;
+    if (OrigTy && OrigTy->isSized())
+      Words = (State.getMachineFunction().getDataLayout().getTypeStoreSize(
+                   OrigTy) +
+               1) /
+              2;
+    unsigned Free = 0;
+    for (MCPhysReg R : ArgRegs)
+      if (!State.isAllocated(R))
+        ++Free;
+    Stack = Words > Free;
+  }
+  if (!Stack) {
+    if (MCRegister Reg = State.AllocateReg(ArgRegs)) {
+      State.addLoc(CCValAssign::getReg(ValNo, ValVT, Reg, LocVT, LocInfo));
+      return false;
+    }
+  }
+  // Once anything is on the stack, no register is used any more.
+  for (MCPhysReg R : ArgRegs)
+    State.AllocateReg(R);
+  int64_t Offset = State.AllocateStack(2, Align(2));
+  State.addLoc(CCValAssign::getMem(ValNo, ValVT, Offset, LocVT, LocInfo));
+  return false;
+}
+
+/// The '...' arguments of a variadic function always go on the stack.
+static bool CC_C166_VarArg(unsigned ValNo, MVT ValVT, MVT LocVT,
+                           CCValAssign::LocInfo LocInfo,
+                           ISD::ArgFlagsTy ArgFlags, Type *OrigTy,
+                           CCState &State) {
+  if (LocVT == MVT::i8) {
+    LocVT = MVT::i16;
+    LocInfo = ArgFlags.isSExt()   ? CCValAssign::SExt
+              : ArgFlags.isZExt() ? CCValAssign::ZExt
+                                  : CCValAssign::AExt;
+  }
+  for (MCPhysReg R : ArgRegs)
+    State.AllocateReg(R);
+  int64_t Offset = State.AllocateStack(2, Align(2));
+  State.addLoc(CCValAssign::getMem(ValNo, ValVT, Offset, LocVT, LocInfo));
+  return false;
+}
+
+//===----------------------------------------------------------------------===//
+// TargetLowering
+//===----------------------------------------------------------------------===//
+
 C166TargetLowering::C166TargetLowering(const TargetMachine &TM,
                                        const C166Subtarget &STI)
-    : TargetLowering(TM, STI) {
+    : TargetLowering(TM, STI), Subtarget(STI) {
   addRegisterClass(MVT::i16, &C166::GPRRegClass);
   computeRegisterProperties(STI.getRegisterInfo());
 
@@ -35,16 +121,172 @@ C166TargetLowering::C166TargetLowering(const TargetMachine &TM,
   // Instructions are 2 or 4 bytes; code must stay at even addresses.
   setMinFunctionAlignment(Align(2));
   setPrefFunctionAlignment(Align(2));
+
+  for (MVT VT : MVT::integer_valuetypes()) {
+    setLoadExtAction(ISD::EXTLOAD, VT, MVT::i1, Promote);
+    setLoadExtAction(ISD::ZEXTLOAD, VT, MVT::i1, Promote);
+    setLoadExtAction(ISD::SEXTLOAD, VT, MVT::i1, Promote);
+  }
+
+  setOperationAction(ISD::GlobalAddress, MVT::i16, Custom);
+  setOperationAction(ISD::ExternalSymbol, MVT::i16, Custom);
+  setOperationAction(ISD::BlockAddress, MVT::i16, Custom);
+  setOperationAction(ISD::JumpTable, MVT::i16, Custom);
+
+  setOperationAction(ISD::BR_CC, MVT::i16, Custom);
+  setOperationAction(ISD::SELECT_CC, MVT::i16, Custom);
+  setOperationAction(ISD::BRCOND, MVT::Other, Expand);
+  setOperationAction(ISD::BR_JT, MVT::Other, Expand);
+  setOperationAction(ISD::SETCC, MVT::i16, Expand);
+  setOperationAction(ISD::SELECT, MVT::i16, Expand);
+
+  setOperationAction(ISD::SIGN_EXTEND_INREG, MVT::i1, Expand);
+
+  // MUL leaves both halves in MDH:MDL, DIV both quotient and remainder;
+  // the pseudo instructions read one of them.
+  setOperationAction(ISD::SMUL_LOHI, MVT::i16, Expand);
+  setOperationAction(ISD::UMUL_LOHI, MVT::i16, Expand);
+  setOperationAction(ISD::SDIVREM, MVT::i16, Expand);
+  setOperationAction(ISD::UDIVREM, MVT::i16, Expand);
+
+  for (unsigned Op : {ISD::CTPOP, ISD::CTLZ, ISD::CTTZ, ISD::BSWAP,
+                      ISD::SHL_PARTS, ISD::SRA_PARTS, ISD::SRL_PARTS})
+    setOperationAction(Op, MVT::i16, Expand);
+
+  setOperationAction(ISD::DYNAMIC_STACKALLOC, MVT::i16, Expand);
+  setOperationAction(ISD::STACKSAVE, MVT::Other, Expand);
+  setOperationAction(ISD::STACKRESTORE, MVT::Other, Expand);
+
+  setOperationAction(ISD::VASTART, MVT::Other, Custom);
+  setOperationAction(ISD::VAARG, MVT::Other, Expand);
+  setOperationAction(ISD::VACOPY, MVT::Other, Expand);
+  setOperationAction(ISD::VAEND, MVT::Other, Expand);
+}
+
+SDValue C166TargetLowering::LowerOperation(SDValue Op,
+                                           SelectionDAG &DAG) const {
+  switch (Op.getOpcode()) {
+  case ISD::GlobalAddress:
+    return lowerGlobalAddress(Op, DAG);
+  case ISD::ExternalSymbol:
+    return lowerExternalSymbol(Op, DAG);
+  case ISD::BlockAddress:
+    return lowerBlockAddress(Op, DAG);
+  case ISD::JumpTable:
+    return lowerJumpTable(Op, DAG);
+  case ISD::BR_CC:
+    return lowerBR_CC(Op, DAG);
+  case ISD::SELECT_CC:
+    return lowerSELECT_CC(Op, DAG);
+  case ISD::VASTART:
+    return lowerVASTART(Op, DAG);
+  default:
+    llvm_unreachable("unexpected operation to lower");
+  }
+}
+
+SDValue C166TargetLowering::lowerGlobalAddress(SDValue Op,
+                                               SelectionDAG &DAG) const {
+  const auto *N = cast<GlobalAddressSDNode>(Op);
+  SDLoc DL(Op);
+  SDValue Target = DAG.getTargetGlobalAddress(N->getGlobal(), DL, MVT::i16,
+                                              N->getOffset());
+  return DAG.getNode(C166ISD::WRAPPER, DL, MVT::i16, Target);
+}
+
+SDValue C166TargetLowering::lowerExternalSymbol(SDValue Op,
+                                                SelectionDAG &DAG) const {
+  const auto *N = cast<ExternalSymbolSDNode>(Op);
+  SDLoc DL(Op);
+  return DAG.getNode(C166ISD::WRAPPER, DL, MVT::i16,
+                     DAG.getTargetExternalSymbol(N->getSymbol(), MVT::i16));
+}
+
+SDValue C166TargetLowering::lowerBlockAddress(SDValue Op,
+                                              SelectionDAG &DAG) const {
+  const auto *N = cast<BlockAddressSDNode>(Op);
+  SDLoc DL(Op);
+  return DAG.getNode(
+      C166ISD::WRAPPER, DL, MVT::i16,
+      DAG.getTargetBlockAddress(N->getBlockAddress(), MVT::i16,
+                                N->getOffset()));
+}
+
+SDValue C166TargetLowering::lowerJumpTable(SDValue Op,
+                                           SelectionDAG &DAG) const {
+  const auto *N = cast<JumpTableSDNode>(Op);
+  SDLoc DL(Op);
+  return DAG.getNode(C166ISD::WRAPPER, DL, MVT::i16,
+                     DAG.getTargetJumpTable(N->getIndex(), MVT::i16));
+}
+
+static C166CC::CondCode toC166CC(ISD::CondCode CC) {
+  switch (CC) {
+  case ISD::SETEQ:  return C166CC::EQ;
+  case ISD::SETNE:  return C166CC::NE;
+  case ISD::SETLT:  return C166CC::SLT;
+  case ISD::SETLE:  return C166CC::SLE;
+  case ISD::SETGT:  return C166CC::SGT;
+  case ISD::SETGE:  return C166CC::SGE;
+  case ISD::SETULT: return C166CC::ULT;
+  case ISD::SETULE: return C166CC::ULE;
+  case ISD::SETUGT: return C166CC::UGT;
+  case ISD::SETUGE: return C166CC::UGE;
+  default:
+    llvm_unreachable("unsupported integer condition");
+  }
+}
+
+/// CMP takes the constant second; swap the operands when it comes first.
+static void canonicalize(SDValue &LHS, SDValue &RHS, ISD::CondCode &CC) {
+  if (isa<ConstantSDNode>(LHS) && !isa<ConstantSDNode>(RHS)) {
+    std::swap(LHS, RHS);
+    CC = ISD::getSetCCSwappedOperands(CC);
+  }
+}
+
+SDValue C166TargetLowering::lowerBR_CC(SDValue Op, SelectionDAG &DAG) const {
+  SDValue Chain = Op.getOperand(0);
+  ISD::CondCode CC = cast<CondCodeSDNode>(Op.getOperand(1))->get();
+  SDValue LHS = Op.getOperand(2);
+  SDValue RHS = Op.getOperand(3);
+  SDValue Dest = Op.getOperand(4);
+  SDLoc DL(Op);
+  canonicalize(LHS, RHS, CC);
+  return DAG.getNode(C166ISD::BRCC, DL, MVT::Other, Chain, LHS, RHS,
+                     DAG.getTargetConstant(toC166CC(CC), DL, MVT::i16), Dest);
+}
+
+SDValue C166TargetLowering::lowerSELECT_CC(SDValue Op,
+                                           SelectionDAG &DAG) const {
+  SDValue LHS = Op.getOperand(0);
+  SDValue RHS = Op.getOperand(1);
+  SDValue TrueV = Op.getOperand(2);
+  SDValue FalseV = Op.getOperand(3);
+  ISD::CondCode CC = cast<CondCodeSDNode>(Op.getOperand(4))->get();
+  SDLoc DL(Op);
+  canonicalize(LHS, RHS, CC);
+  return DAG.getNode(C166ISD::SELECT_CC, DL, MVT::i16, TrueV, FalseV, LHS, RHS,
+                     DAG.getTargetConstant(toC166CC(CC), DL, MVT::i16));
+}
+
+SDValue C166TargetLowering::lowerVASTART(SDValue Op, SelectionDAG &DAG) const {
+  MachineFunction &MF = DAG.getMachineFunction();
+  auto *FuncInfo = MF.getInfo<C166MachineFunctionInfo>();
+  SDLoc DL(Op);
+  // va_list is a pointer to the first variadic argument on the user stack.
+  SDValue FI = DAG.getFrameIndex(FuncInfo->getVarArgsFrameIndex(), MVT::i16);
+  const Value *SV = cast<SrcValueSDNode>(Op.getOperand(2))->getValue();
+  return DAG.getStore(Op.getOperand(0), DL, FI, Op.getOperand(1),
+                      MachinePointerInfo(SV));
 }
 
 SDValue C166TargetLowering::LowerFormalArguments(
     SDValue Chain, CallingConv::ID CallConv, bool IsVarArg,
     const SmallVectorImpl<ISD::InputArg> &Ins, const SDLoc &DL,
     SelectionDAG &DAG, SmallVectorImpl<SDValue> &InVals) const {
-  if (IsVarArg)
-    report_fatal_error("C166: variadic functions are not supported yet");
-
   MachineFunction &MF = DAG.getMachineFunction();
+  MachineFrameInfo &MFI = MF.getFrameInfo();
   MachineRegisterInfo &RegInfo = MF.getRegInfo();
 
   SmallVector<CCValAssign, 16> ArgLocs;
@@ -52,12 +294,19 @@ SDValue C166TargetLowering::LowerFormalArguments(
   CCInfo.AnalyzeFormalArguments(Ins, CC_C166);
 
   for (const CCValAssign &VA : ArgLocs) {
-    if (!VA.isRegLoc())
-      report_fatal_error("C166: arguments on the stack are not supported yet");
-
-    Register VReg = RegInfo.createVirtualRegister(&C166::GPRRegClass);
-    RegInfo.addLiveIn(VA.getLocReg(), VReg);
-    SDValue Arg = DAG.getCopyFromReg(Chain, DL, VReg, VA.getLocVT());
+    SDValue Arg;
+    if (VA.isRegLoc()) {
+      Register VReg = RegInfo.createVirtualRegister(&C166::GPRRegClass);
+      RegInfo.addLiveIn(VA.getLocReg(), VReg);
+      Arg = DAG.getCopyFromReg(Chain, DL, VReg, VA.getLocVT());
+    } else {
+      // Stack arguments start at the user stack pointer the function is
+      // entered with; the return address is on the system stack.
+      int FI = MFI.CreateFixedObject(2, VA.getLocMemOffset(), true);
+      SDValue FIN = DAG.getFrameIndex(FI, MVT::i16);
+      Arg = DAG.getLoad(VA.getLocVT(), DL, Chain, FIN,
+                        MachinePointerInfo::getFixedStack(MF, FI));
+    }
 
     switch (VA.getLocInfo()) {
     case CCValAssign::SExt:
@@ -75,12 +324,121 @@ SDValue C166TargetLowering::LowerFormalArguments(
       Arg = DAG.getNode(ISD::TRUNCATE, DL, VA.getValVT(), Arg);
     InVals.push_back(Arg);
   }
+
+  if (IsVarArg) {
+    auto *FuncInfo = MF.getInfo<C166MachineFunctionInfo>();
+    FuncInfo->setVarArgsFrameIndex(
+        MFI.CreateFixedObject(2, CCInfo.getStackSize(), true));
+  }
   return Chain;
 }
 
 SDValue C166TargetLowering::LowerCall(TargetLowering::CallLoweringInfo &CLI,
                                       SmallVectorImpl<SDValue> &InVals) const {
-  report_fatal_error("C166: calls are not supported yet");
+  SelectionDAG &DAG = CLI.DAG;
+  SDLoc &DL = CLI.DL;
+  SmallVectorImpl<ISD::OutputArg> &Outs = CLI.Outs;
+  SmallVectorImpl<SDValue> &OutVals = CLI.OutVals;
+  SmallVectorImpl<ISD::InputArg> &Ins = CLI.Ins;
+  SDValue Chain = CLI.Chain;
+  SDValue Callee = CLI.Callee;
+  MachineFunction &MF = DAG.getMachineFunction();
+  CLI.IsTailCall = false;
+
+  SmallVector<CCValAssign, 16> ArgLocs;
+  CCState CCInfo(CLI.CallConv, CLI.IsVarArg, MF, ArgLocs, *DAG.getContext());
+  for (unsigned I = 0, E = Outs.size(); I != E; ++I) {
+    MVT VT = Outs[I].VT;
+    CCAssignFn *Fn = Outs[I].Flags.isVarArg() ? CC_C166_VarArg : CC_C166;
+    if (Fn(I, VT, VT, CCValAssign::Full, Outs[I].Flags, Outs[I].OrigTy,
+           CCInfo))
+      report_fatal_error("C166: cannot pass this argument");
+  }
+
+  unsigned NumBytes = CCInfo.getStackSize();
+  Chain = DAG.getCALLSEQ_START(Chain, NumBytes, 0, DL);
+
+  SmallVector<std::pair<Register, SDValue>, 4> RegsToPass;
+  SmallVector<SDValue, 8> MemOpChains;
+  SDValue StackPtr;
+  for (unsigned I = 0, E = ArgLocs.size(); I != E; ++I) {
+    const CCValAssign &VA = ArgLocs[I];
+    SDValue Arg = OutVals[I];
+    switch (VA.getLocInfo()) {
+    case CCValAssign::Full:
+      break;
+    case CCValAssign::SExt:
+      Arg = DAG.getNode(ISD::SIGN_EXTEND, DL, VA.getLocVT(), Arg);
+      break;
+    case CCValAssign::ZExt:
+      Arg = DAG.getNode(ISD::ZERO_EXTEND, DL, VA.getLocVT(), Arg);
+      break;
+    case CCValAssign::AExt:
+      Arg = DAG.getNode(ISD::ANY_EXTEND, DL, VA.getLocVT(), Arg);
+      break;
+    default:
+      llvm_unreachable("unexpected argument location");
+    }
+
+    if (VA.isRegLoc()) {
+      RegsToPass.push_back({VA.getLocReg(), Arg});
+      continue;
+    }
+    // Outgoing stack arguments are at the bottom of the caller's frame,
+    // the first at R0.
+    if (!StackPtr.getNode())
+      StackPtr = DAG.getCopyFromReg(Chain, DL, C166::R0, MVT::i16);
+    SDValue Addr =
+        DAG.getNode(ISD::ADD, DL, MVT::i16, StackPtr,
+                    DAG.getIntPtrConstant(VA.getLocMemOffset(), DL));
+    MemOpChains.push_back(DAG.getStore(Chain, DL, Arg, Addr,
+                                       MachinePointerInfo()));
+  }
+  if (!MemOpChains.empty())
+    Chain = DAG.getNode(ISD::TokenFactor, DL, MVT::Other, MemOpChains);
+
+  SDValue Glue;
+  for (auto &[Reg, Val] : RegsToPass) {
+    Chain = DAG.getCopyToReg(Chain, DL, Reg, Val, Glue);
+    Glue = Chain.getValue(1);
+  }
+
+  if (auto *G = dyn_cast<GlobalAddressSDNode>(Callee))
+    Callee = DAG.getTargetGlobalAddress(G->getGlobal(), DL, MVT::i16,
+                                        G->getOffset());
+  else if (auto *S = dyn_cast<ExternalSymbolSDNode>(Callee))
+    Callee = DAG.getTargetExternalSymbol(S->getSymbol(), MVT::i16);
+
+  SmallVector<SDValue, 8> Ops;
+  Ops.push_back(Chain);
+  Ops.push_back(Callee);
+  for (auto &[Reg, Val] : RegsToPass)
+    Ops.push_back(DAG.getRegister(Reg, Val.getValueType()));
+  const TargetRegisterInfo *TRI = Subtarget.getRegisterInfo();
+  Ops.push_back(DAG.getRegisterMask(TRI->getCallPreservedMask(MF,
+                                                              CLI.CallConv)));
+  if (Glue.getNode())
+    Ops.push_back(Glue);
+
+  Chain = DAG.getNode(C166ISD::CALL, DL, {MVT::Other, MVT::Glue}, Ops);
+  Glue = Chain.getValue(1);
+
+  Chain = DAG.getCALLSEQ_END(Chain, NumBytes, 0, Glue, DL);
+  Glue = Chain.getValue(1);
+
+  SmallVector<CCValAssign, 4> RVLocs;
+  CCState RVInfo(CLI.CallConv, CLI.IsVarArg, MF, RVLocs, *DAG.getContext());
+  RVInfo.AnalyzeCallResult(Ins, RetCC_C166);
+  for (const CCValAssign &VA : RVLocs) {
+    SDValue V =
+        DAG.getCopyFromReg(Chain, DL, VA.getLocReg(), VA.getLocVT(), Glue);
+    Chain = V.getValue(1);
+    Glue = V.getValue(2);
+    if (VA.getLocInfo() != CCValAssign::Full)
+      V = DAG.getNode(ISD::TRUNCATE, DL, VA.getValVT(), V);
+    InVals.push_back(V);
+  }
+  return Chain;
 }
 
 bool C166TargetLowering::CanLowerReturn(
@@ -133,4 +491,54 @@ C166TargetLowering::LowerReturn(SDValue Chain, CallingConv::ID CallConv,
   if (Glue.getNode())
     RetOps.push_back(Glue);
   return DAG.getNode(C166ISD::RET, DL, MVT::Other, RetOps);
+}
+
+//===----------------------------------------------------------------------===//
+// Custom inserters
+//===----------------------------------------------------------------------===//
+
+/// SELECT becomes a diamond:
+///   ThisMBB:  BRCC a, b, cc, SinkMBB    (true value flows to the sink)
+///   FalseMBB: (falls through)
+///   SinkMBB:  rd = PHI [t, ThisMBB], [f, FalseMBB]
+MachineBasicBlock *
+C166TargetLowering::EmitInstrWithCustomInserter(MachineInstr &MI,
+                                                MachineBasicBlock *MBB) const {
+  unsigned Opc = MI.getOpcode();
+  assert((Opc == C166::SELECTrr || Opc == C166::SELECTri) &&
+         "unexpected instruction with a custom inserter");
+  const TargetInstrInfo &TII = *Subtarget.getInstrInfo();
+  DebugLoc DL = MI.getDebugLoc();
+  const BasicBlock *LLVMBB = MBB->getBasicBlock();
+  MachineFunction *MF = MBB->getParent();
+  MachineFunction::iterator It = ++MBB->getIterator();
+
+  MachineBasicBlock *FalseMBB = MF->CreateMachineBasicBlock(LLVMBB);
+  MachineBasicBlock *SinkMBB = MF->CreateMachineBasicBlock(LLVMBB);
+  MF->insert(It, FalseMBB);
+  MF->insert(It, SinkMBB);
+
+  SinkMBB->splice(SinkMBB->begin(), MBB,
+                  std::next(MachineBasicBlock::iterator(MI)), MBB->end());
+  SinkMBB->transferSuccessorsAndUpdatePHIs(MBB);
+  MBB->addSuccessor(FalseMBB);
+  MBB->addSuccessor(SinkMBB);
+  FalseMBB->addSuccessor(SinkMBB);
+
+  unsigned BrOpc = Opc == C166::SELECTrr ? C166::BRCCrr : C166::BRCCri;
+  BuildMI(MBB, DL, TII.get(BrOpc))
+      .add(MI.getOperand(3))
+      .add(MI.getOperand(4))
+      .add(MI.getOperand(5))
+      .addMBB(SinkMBB);
+
+  BuildMI(*SinkMBB, SinkMBB->begin(), DL, TII.get(C166::PHI),
+          MI.getOperand(0).getReg())
+      .addReg(MI.getOperand(1).getReg())
+      .addMBB(MBB)
+      .addReg(MI.getOperand(2).getReg())
+      .addMBB(FalseMBB);
+
+  MI.eraseFromParent();
+  return SinkMBB;
 }

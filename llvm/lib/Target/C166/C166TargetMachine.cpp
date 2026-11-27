@@ -8,6 +8,7 @@
 
 #include "C166TargetMachine.h"
 #include "C166.h"
+#include "C166MachineFunctionInfo.h"
 #include "TargetInfo/C166TargetInfo.h"
 #include "llvm/CodeGen/Passes.h"
 #include "llvm/CodeGen/TargetLoweringObjectFileImpl.h"
@@ -30,10 +31,31 @@ C166TargetMachine::C166TargetMachine(const Target &T, const Triple &TT,
       Subtarget(TT, std::string(CPU), std::string(FS), *this) {
   // .addrsig is an ELF section that A166 has no syntax for.
   this->Options.EmitAddrsig = false;
+  // One ELF section per global, which the target streamer maps back onto
+  // the module's A166 sections. This keeps zero-initialised statics out of
+  // ELF's .local/.comm, which A166 has no syntax for.
+  this->Options.DataSections = true;
   initAsmInfo();
 }
 
 C166TargetMachine::~C166TargetMachine() = default;
+
+MachineFunctionInfo *C166TargetMachine::createMachineFunctionInfo(
+    BumpPtrAllocator &Allocator, const Function &F,
+    const TargetSubtargetInfo *STI) const {
+  return C166MachineFunctionInfo::create<C166MachineFunctionInfo>(Allocator,
+                                                                  F, STI);
+}
+
+bool C166TargetMachine::addPassesToEmitFile(
+    PassManagerBase &PM, raw_pwrite_stream &Out, raw_pwrite_stream *DwoOut,
+    CodeGenFileType FileType, bool DisableVerify,
+    MachineModuleInfoWrapperPass *MMIWP) {
+  if (FileType == CodeGenFileType::ObjectFile)
+    FileType = CodeGenFileType::AssemblyFile;
+  return CodeGenTargetMachineImpl::addPassesToEmitFile(
+      PM, Out, DwoOut, FileType, DisableVerify, MMIWP);
+}
 
 namespace {
 

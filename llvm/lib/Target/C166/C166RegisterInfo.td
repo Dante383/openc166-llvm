@@ -6,18 +6,43 @@
 //
 //===----------------------------------------------------------------------===//
 
+def sub_lo : SubRegIndex<8, 0>;
+def sub_hi : SubRegIndex<8, 8>;
+
 class C166Reg<bits<16> num, string n> : Register<n> {
   let HWEncoding = num;
   let Namespace = "C166";
 }
 
-// General purpose word registers. Byte registers (RL0..RH7) come later as
-// sub-registers of R0..R7.
-foreach i = 0 - 15 in
+class C166RegWithSubRegs<bits<16> num, string n, list<Register> subregs>
+    : RegisterWithSubRegs<n, subregs> {
+  let HWEncoding = num;
+  let Namespace = "C166";
+  let SubRegIndices = [sub_lo, sub_hi];
+  let CoveredBySubRegs = 1;
+}
+
+// Byte registers: the low (RLn) and high (RHn) halves of R0..R7.
+foreach i = 0 - 7 in {
+  def RL#i : C166Reg<!mul(i, 2), "RL"#i>;
+  def RH#i : C166Reg<!add(!mul(i, 2), 1), "RH"#i>;
+}
+
+foreach i = 0 - 7 in
+  def R#i : C166RegWithSubRegs<i, "R"#i,
+                               [!cast<Register>("RL"#i),
+                                !cast<Register>("RH"#i)]>,
+            DwarfRegNum<[i]>;
+foreach i = 8 - 15 in
   def R#i : C166Reg<i, "R"#i>, DwarfRegNum<[i]>;
 
 // Processor status word: the flags that compares and ALU instructions set.
+// Every data move sets N and Z too, so the code generator never lets a
+// register copy come between a flag-setting instruction and its user.
 def PSW : C166Reg<0, "PSW">;
+// Multiply/divide registers.
+def MDL : C166Reg<0, "MDL">;
+def MDH : C166Reg<0, "MDH">;
 
 // Allocation order: caller-saved registers first (TASKING: R1-R5, R10-R15),
 // then the callee-saved R6-R9. R0 is the user stack pointer and reserved.
@@ -25,7 +50,16 @@ def GPR : RegisterClass<"C166", [i16], 16,
                         (add R4, R5, R1, R2, R3, R10, R11, R12, R13, R14, R15,
                              R6, R7, R8, R9, R0)>;
 
+// Word registers that have byte halves.
+def GPRL : RegisterClass<"C166", [i16], 16,
+                         (add R4, R5, R1, R2, R3, R6, R7, R0)>;
+
 def CCR : RegisterClass<"C166", [i16], 16, (add PSW)> {
+  let CopyCost = -1;
+  let isAllocatable = 0;
+}
+
+def MDR : RegisterClass<"C166", [i16], 16, (add MDL, MDH)> {
   let CopyCost = -1;
   let isAllocatable = 0;
 }

@@ -32,6 +32,10 @@ public:
 
   void printOperand(const MCInst *MI, unsigned OpNo, raw_ostream &O);
   void printImm16(const MCInst *MI, unsigned OpNo, raw_ostream &O);
+  void printMemOperand(const MCInst *MI, unsigned OpNo, raw_ostream &O);
+  void printAbsAddr(const MCInst *MI, unsigned OpNo, raw_ostream &O);
+  void printLowByte(const MCInst *MI, unsigned OpNo, raw_ostream &O);
+  void printCondCode(const MCInst *MI, unsigned OpNo, raw_ostream &O);
 };
 
 } // namespace llvm

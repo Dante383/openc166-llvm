@@ -1,4 +1,4 @@
-//===-- C166AsmPrinter.cpp - C166 assembly writer -===//
+//===-- C166AsmPrinter.cpp - C166 assembly writer -------------------------===//
 //
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
@@ -15,8 +15,11 @@
 #include "MCTargetDesc/C166InstPrinter.h"
 #include "MCTargetDesc/C166TargetStreamer.h"
 #include "TargetInfo/C166TargetInfo.h"
+#include "llvm/ADT/SetVector.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/CodeGen/AsmPrinter.h"
 #include "llvm/CodeGen/MachineInstr.h"
+#include "llvm/IR/DebugInfoMetadata.h"
 #include "llvm/IR/Module.h"
 #include "llvm/MC/MCContext.h"
 #include "llvm/MC/MCExpr.h"
@@ -24,6 +27,8 @@
 #include "llvm/MC/MCStreamer.h"
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/Support/Compiler.h"
+#include <set>
+#include <vector>
 
 using namespace llvm;
 
@@ -32,6 +37,13 @@ using namespace llvm;
 namespace {
 
 class C166AsmPrinter : public AsmPrinter {
+  /// Names defined elsewhere that this module uses, as "name : TYPE".
+  SetVector<std::string, std::vector<std::string>, std::set<std::string>>
+      Externals;
+  /// The source position of the last line marker written.
+  const DIFile *MarkerFile = nullptr;
+  unsigned MarkerLine = 0;
+
 public:
   static char ID;
 
@@ -42,14 +54,32 @@ public:
 
   bool doInitialization(Module &M) override;
   void emitInstruction(const MachineInstr *MI) override;
+  void emitFunctionBodyEnd() override;
+  void emitEndOfAsmFile(Module &M) override;
 
 private:
-  MCOperand lowerOperand(const MachineOperand &MO) const;
+  MCOperand lowerOperand(const MachineOperand &MO);
+  MCOperand lowerSymbol(const MCSymbol *Sym, int64_t Offset);
+  void lowerInstruction(const MachineInstr *MI, MCInst &Inst);
+  void emit(unsigned Opcode, ArrayRef<MCOperand> Ops);
+  bool expandPseudo(const MachineInstr *MI);
+  void emitLineMarker(const MachineInstr *MI);
 };
 
 } // namespace
 
 bool C166AsmPrinter::doInitialization(Module &M) {
+  // A166 names cannot contain '.', which LLVM uses in the names it makes up
+  // (.str, f.counter for a static local). Those names are private to the
+  // module, so they can be changed.
+  for (GlobalValue &GV : M.global_values()) {
+    if (!GV.hasLocalLinkage() || !GV.getName().contains('.'))
+      continue;
+    std::string Name = GV.getName().str();
+    std::replace(Name.begin(), Name.end(), '.', '?');
+    GV.setName(Name);
+  }
+
   // The section names are made from the module name, so the target streamer
   // must know it before the first section is opened.
   if (auto *TS =
@@ -58,7 +88,15 @@ bool C166AsmPrinter::doInitialization(Module &M) {
   return AsmPrinter::doInitialization(M);
 }
 
-MCOperand C166AsmPrinter::lowerOperand(const MachineOperand &MO) const {
+MCOperand C166AsmPrinter::lowerSymbol(const MCSymbol *Sym, int64_t Offset) {
+  const MCExpr *Expr = MCSymbolRefExpr::create(Sym, OutContext);
+  if (Offset)
+    Expr = MCBinaryExpr::createAdd(
+        Expr, MCConstantExpr::create(Offset, OutContext), OutContext);
+  return MCOperand::createExpr(Expr);
+}
+
+MCOperand C166AsmPrinter::lowerOperand(const MachineOperand &MO) {
   switch (MO.getType()) {
   case MachineOperand::MO_Register:
     if (MO.isImplicit())
@@ -67,8 +105,26 @@ MCOperand C166AsmPrinter::lowerOperand(const MachineOperand &MO) const {
   case MachineOperand::MO_Immediate:
     return MCOperand::createImm(MO.getImm());
   case MachineOperand::MO_MachineBasicBlock:
-    return MCOperand::createExpr(
-        MCSymbolRefExpr::create(MO.getMBB()->getSymbol(), OutContext));
+    return lowerSymbol(MO.getMBB()->getSymbol(), 0);
+  case MachineOperand::MO_GlobalAddress: {
+    const GlobalValue *GV = MO.getGlobal();
+    if (GV->isDeclaration())
+      Externals.insert(getSymbol(GV)->getName().str() +
+                       (isa<Function>(GV) ? " : NEAR" : " : WORD"));
+    return lowerSymbol(getSymbol(GV), MO.getOffset());
+  }
+  case MachineOperand::MO_ExternalSymbol: {
+    MCSymbol *Sym = GetExternalSymbolSymbol(MO.getSymbolName());
+    Externals.insert(Sym->getName().str() + " : NEAR");
+    return lowerSymbol(Sym, MO.getOffset());
+  }
+  case MachineOperand::MO_BlockAddress:
+    return lowerSymbol(GetBlockAddressSymbol(MO.getBlockAddress()),
+                       MO.getOffset());
+  case MachineOperand::MO_JumpTableIndex:
+    return lowerSymbol(GetJTISymbol(MO.getIndex()), 0);
+  case MachineOperand::MO_ConstantPoolIndex:
+    return lowerSymbol(GetCPISymbol(MO.getIndex()), MO.getOffset());
   case MachineOperand::MO_RegisterMask:
     return MCOperand();
   default:
@@ -76,17 +132,106 @@ MCOperand C166AsmPrinter::lowerOperand(const MachineOperand &MO) const {
   }
 }
 
-void C166AsmPrinter::emitInstruction(const MachineInstr *MI) {
-  C166_MC::verifyInstructionPredicates(MI->getOpcode(),
-                                       getSubtargetInfo().getFeatureBits());
-  MCInst Inst;
+void C166AsmPrinter::lowerInstruction(const MachineInstr *MI, MCInst &Inst) {
   Inst.setOpcode(MI->getOpcode());
   for (const MachineOperand &MO : MI->operands()) {
     MCOperand Op = lowerOperand(MO);
     if (Op.isValid())
       Inst.addOperand(Op);
   }
+}
+
+void C166AsmPrinter::emit(unsigned Opcode, ArrayRef<MCOperand> Ops) {
+  MCInst Inst;
+  Inst.setOpcode(Opcode);
+  for (const MCOperand &Op : Ops)
+    Inst.addOperand(Op);
   EmitToStreamer(*OutStreamer, Inst);
+}
+
+/// The pseudo instructions that stand for a short sequence, kept whole so
+/// that nothing could come between the parts.
+bool C166AsmPrinter::expandPseudo(const MachineInstr *MI) {
+  auto Op = [&](unsigned I) { return lowerOperand(MI->getOperand(I)); };
+  switch (MI->getOpcode()) {
+  case C166::BRCCrr:
+  case C166::BRCCri:
+    emit(MI->getOpcode() == C166::BRCCrr ? C166::CMPrr : C166::CMPri,
+         {Op(0), Op(1)});
+    emit(C166::JMPcc, {Op(2), Op(3)});
+    return true;
+  case C166::MUL16:
+  case C166::MULHS16:
+  case C166::MULHU16: {
+    bool Signed = MI->getOpcode() != C166::MULHU16;
+    emit(Signed ? C166::MULrr : C166::MULUrr, {Op(1), Op(2)});
+    emit(MI->getOpcode() == C166::MUL16 ? C166::MOVfromMDL : C166::MOVfromMDH,
+         {Op(0)});
+    return true;
+  }
+  case C166::SDIV16:
+  case C166::UDIV16:
+  case C166::SREM16:
+  case C166::UREM16: {
+    unsigned Opc = MI->getOpcode();
+    bool Signed = Opc == C166::SDIV16 || Opc == C166::SREM16;
+    bool Rem = Opc == C166::SREM16 || Opc == C166::UREM16;
+    emit(C166::MOVtoMDL, {Op(1)});
+    emit(Signed ? C166::DIVr : C166::DIVUr, {Op(2)});
+    emit(Rem ? C166::MOVfromMDH : C166::MOVfromMDL, {Op(0)});
+    return true;
+  }
+  default:
+    return false;
+  }
+}
+
+/// "# 42 "main.c"" whenever the source line changes, so that openc166 maps
+/// the code to the C source (docs/compatibility.md, "Line markers").
+void C166AsmPrinter::emitLineMarker(const MachineInstr *MI) {
+  const DebugLoc &DL = MI->getDebugLoc();
+  if (!DL || DL.getLine() == 0)
+    return;
+  const DIFile *File = DL->getFile();
+  if (File == MarkerFile && DL.getLine() == MarkerLine)
+    return;
+  MarkerFile = File;
+  MarkerLine = DL.getLine();
+  std::string Name;
+  for (char C : File->getFilename()) {
+    if (C == '\\' || C == '"')
+      Name += '\\';
+    Name += C;
+  }
+  OutStreamer->emitRawText("# " + utostr(MarkerLine) + " \"" + Name + "\"");
+}
+
+void C166AsmPrinter::emitInstruction(const MachineInstr *MI) {
+  C166_MC::verifyInstructionPredicates(MI->getOpcode(),
+                                       getSubtargetInfo().getFeatureBits());
+  emitLineMarker(MI);
+  if (expandPseudo(MI))
+    return;
+  MCInst Inst;
+  lowerInstruction(MI, Inst);
+  EmitToStreamer(*OutStreamer, Inst);
+}
+
+void C166AsmPrinter::emitFunctionBodyEnd() {
+  // What follows the function is not C source any more.
+  if (MarkerFile)
+    OutStreamer->emitRawText("# 0");
+  MarkerFile = nullptr;
+  MarkerLine = 0;
+}
+
+void C166AsmPrinter::emitEndOfAsmFile(Module &M) {
+  // Data that is only read or written by address still needs its EXTRN.
+  for (const GlobalVariable &GV : M.globals())
+    if (GV.isDeclaration() && !GV.use_empty())
+      Externals.insert(getSymbol(&GV)->getName().str() + " : WORD");
+  for (const std::string &E : Externals)
+    OutStreamer->emitRawText("\tEXTRN\t" + E);
 }
 
 char C166AsmPrinter::ID = 0;

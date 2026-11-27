@@ -26,6 +26,8 @@ public:
 
   void Select(SDNode *N) override;
 
+  bool SelectAddr(SDValue Addr, SDValue &Base, SDValue &Offset);
+
 #include "C166GenDAGISel.inc"
 };
 
@@ -54,4 +56,44 @@ void C166DAGToDAGISel::Select(SDNode *N) {
     return;
   }
   SelectCode(N);
+}
+
+/// [Rw+#data16]: a register (or a stack object) plus a constant or a
+/// global's address. Plain globals and constant addresses are left to the
+/// direct "MOV Rw, mem" patterns.
+bool C166DAGToDAGISel::SelectAddr(SDValue Addr, SDValue &Base,
+                                  SDValue &Offset) {
+  SDLoc DL(Addr);
+  if (auto *FIN = dyn_cast<FrameIndexSDNode>(Addr)) {
+    Base = CurDAG->getTargetFrameIndex(FIN->getIndex(), MVT::i16);
+    Offset = CurDAG->getTargetConstant(0, DL, MVT::i16);
+    return true;
+  }
+  if (Addr.getOpcode() == C166ISD::WRAPPER || isa<ConstantSDNode>(Addr))
+    return false;
+
+  if (CurDAG->isBaseWithConstantOffset(Addr)) {
+    auto *C = cast<ConstantSDNode>(Addr.getOperand(1));
+    SDValue B = Addr.getOperand(0);
+    if (auto *FIN = dyn_cast<FrameIndexSDNode>(B))
+      Base = CurDAG->getTargetFrameIndex(FIN->getIndex(), MVT::i16);
+    else
+      Base = B;
+    Offset = CurDAG->getTargetConstant(C->getSExtValue(), DL, MVT::i16);
+    return true;
+  }
+  if (Addr.getOpcode() == ISD::ADD) {
+    for (unsigned I = 0; I != 2; ++I) {
+      SDValue W = Addr.getOperand(I);
+      if (W.getOpcode() == C166ISD::WRAPPER &&
+          isa<GlobalAddressSDNode>(W.getOperand(0))) {
+        Base = Addr.getOperand(1 - I);
+        Offset = W.getOperand(0);
+        return true;
+      }
+    }
+  }
+  Base = Addr;
+  Offset = CurDAG->getTargetConstant(0, DL, MVT::i16);
+  return true;
 }

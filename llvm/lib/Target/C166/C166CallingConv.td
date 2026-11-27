@@ -6,19 +6,12 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// TASKING C166/ST10 Classic: arguments in R12-R15, results in R4/R5, R6-R9
-// saved by the callee (C compiler manual v8.9, sections 3.6 and 3.15).
-// Still to do: Classic puts every argument after the first stack argument
-// on the stack too, never starts a 32-bit argument in R15, and passes
-// float/double/struct arguments on the stack.
+// TASKING C166/ST10 Classic (C compiler manual v8.9, sections 3.6 and 3.15).
+// Arguments are assigned in C++ (CC_C166 in C166ISelLowering.cpp), because
+// Classic's rules depend on what came before: once one argument is on the
+// stack, all later ones are too.
 //
 //===----------------------------------------------------------------------===//
-
-def CC_C166 : CallingConv<[
-  CCIfType<[i8], CCPromoteToType<i16>>,
-  CCIfType<[i16], CCAssignToReg<[R12, R13, R14, R15]>>,
-  CCIfType<[i16], CCAssignToStack<2, 2>>
-]>;
 
 def RetCC_C166 : CallingConv<[
   CCIfType<[i8], CCPromoteToType<i16>>,
