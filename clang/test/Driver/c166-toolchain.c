@@ -1,9 +1,19 @@
-// RUN: %clang --target=c166 -### %s -o out.hex 2>&1 | FileCheck %s
+// RUN: %clang --target=c166 -nostdlib -### %s -o out.hex 2>&1 | FileCheck %s
+// RUN: env OPENC166_RUNTIME=/rt %clang --target=c166 -### %s -o out.hex 2>&1 \
+// RUN:   | FileCheck --check-prefix=RT %s
+// RUN: env OPENC166_RUNTIME=/rt %clang --target=c166 -nostartfiles -### %s \
+// RUN:   -o out.hex 2>&1 | FileCheck --check-prefix=NOSTART %s
+// RUN: %clang --target=c166 -nostdlib -### %s -o out.hex 2>&1 \
+// RUN:   | FileCheck --check-prefix=NOSTD %s
 
 // "clang -c" writes an A166 module (the back end writes assembly for an
-// object), and linking runs openc166 on the modules.
+// object), and linking runs openc166 on the modules, with openc166's
+// startup code first and its runtime as library modules.
 
 // CHECK: "-cc1" "-triple" "c166"
 // CHECK-SAME: "-emit-obj"
 // CHECK-SAME: "-internal-isystem" "{{.*}}include"
-// CHECK: openc166" "{{.*}}.o" "-o" "out.hex"
+
+// RT: openc166" "/rt{{/|\\\\}}cstart.a66" "{{.*}}.o" "--lib" "/rt{{/|\\\\}}lib" "-o" "out.hex"
+// NOSTART: openc166" "{{.*}}.o" "--lib" "/rt{{/|\\\\}}lib" "-o" "out.hex"
+// NOSTD: openc166" "{{.*}}.o" "-o" "out.hex"

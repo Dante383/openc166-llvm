@@ -12,7 +12,10 @@
 #include "clang/Driver/Driver.h"
 #include "clang/Driver/InputInfo.h"
 #include "clang/Options/Options.h"
+#include "clang/Driver/DriverDiagnostic.h"
 #include "llvm/Option/ArgList.h"
+#include "llvm/Support/FileSystem.h"
+#include "llvm/Support/Process.h"
 #include "llvm/Support/Path.h"
 
 using namespace clang::driver;
@@ -45,21 +48,69 @@ Tool *C166ToolChain::buildLinker() const {
   return new tools::c166::Linker(*this);
 }
 
+/// openc166's C runtime: cstart.a66 and lib/*.a66. OPENC166_RUNTIME names
+/// it; otherwise it is looked for where openc166 installs it
+/// (<prefix>/share/openc166/runtime next to <prefix>/bin/openc166) and in
+/// openc166's source tree (runtime/ next to build/cli/openc166).
+static std::string findRuntime(StringRef OpenC166) {
+  if (std::optional<std::string> Env =
+          llvm::sys::Process::GetEnv("OPENC166_RUNTIME"))
+    return *Env;
+  StringRef Bin = llvm::sys::path::parent_path(OpenC166);
+  for (StringRef Rel : {"../share/openc166/runtime", "../../runtime"}) {
+    SmallString<256> Dir(Bin);
+    llvm::sys::path::append(Dir, Rel);
+    llvm::sys::path::remove_dots(Dir, /*remove_dot_dot=*/true);
+    SmallString<256> Start(Dir);
+    llvm::sys::path::append(Start, "cstart.a66");
+    if (llvm::sys::fs::exists(Start))
+      return std::string(Dir);
+  }
+  return "";
+}
+
 void c166::Linker::ConstructJob(Compilation &C, const JobAction &JA,
                                 const InputInfo &Output,
                                 const InputInfoList &Inputs,
                                 const ArgList &Args,
                                 const char *LinkingOutput) const {
+  const Driver &D = getToolChain().getDriver();
+  std::string Exec = getToolChain().GetProgramPath(getShortName());
+  bool StartFiles =
+      !Args.hasArg(options::OPT_nostdlib, options::OPT_nostartfiles);
+  bool DefaultLibs =
+      !Args.hasArg(options::OPT_nostdlib, options::OPT_nodefaultlibs);
+
+  std::string Runtime;
+  if (StartFiles || DefaultLibs) {
+    Runtime = findRuntime(Exec);
+    if (Runtime.empty())
+      D.Diag(diag::err_drv_no_such_file)
+          << "openc166 runtime (cstart.a66); set OPENC166_RUNTIME, or link "
+             "with -nostdlib";
+  }
+
   ArgStringList CmdArgs;
+  if (StartFiles && !Runtime.empty()) {
+    SmallString<256> Start(Runtime);
+    llvm::sys::path::append(Start, "cstart.a66");
+    CmdArgs.push_back(Args.MakeArgString(Start));
+  }
   for (const InputInfo &II : Inputs)
     if (II.isFilename())
       CmdArgs.push_back(II.getFilename());
-  // -Wl,... and -Xlinker pass openc166 options (--section, --lib, -l, ...).
+  // -Wl,... and -Xlinker pass openc166 options (--class, --section, ...).
   Args.AddAllArgValues(CmdArgs, options::OPT_Wl_COMMA, options::OPT_Xlinker);
+  if (DefaultLibs && !Runtime.empty()) {
+    // Library modules: linked only when the program needs them.
+    SmallString<256> Lib(Runtime);
+    llvm::sys::path::append(Lib, "lib");
+    CmdArgs.push_back("--lib");
+    CmdArgs.push_back(Args.MakeArgString(Lib));
+  }
   CmdArgs.push_back("-o");
   CmdArgs.push_back(Output.getFilename());
 
-  std::string Exec = getToolChain().GetProgramPath(getShortName());
   C.addCommand(std::make_unique<Command>(JA, *this, ResponseFileSupport::None(),
                                          Args.MakeArgString(Exec), CmdArgs,
                                          Inputs, Output));
