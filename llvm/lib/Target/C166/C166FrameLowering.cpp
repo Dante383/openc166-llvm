@@ -8,6 +8,7 @@
 
 #include "C166FrameLowering.h"
 #include "C166.h"
+#include "C166Globals.h"
 #include "llvm/CodeGen/MachineFrameInfo.h"
 #include "llvm/CodeGen/MachineFunction.h"
 #include "llvm/CodeGen/MachineInstrBuilder.h"
@@ -22,16 +23,32 @@ static uint64_t localBytes(const MachineFunction &MF) {
   return MFI.getStackSize() - 2 * MFI.getCalleeSavedInfo().size();
 }
 
+/// An interrupt function that multiplies, divides or calls anything must
+/// save the multiply/divide unit for the code it interrupted.
+static bool usesMDUnit(const MachineFunction &MF) {
+  for (const MachineBasicBlock &MBB : MF)
+    for (const MachineInstr &MI : MBB)
+      // Inline assembly may use MDL/MDH (c166.h's _div32), unseen.
+      if (MI.isCall() || MI.isInlineAsm() ||
+          MI.definesRegister(C166::MDL, /*TRI=*/nullptr))
+        return true;
+  return false;
+}
+
 void C166FrameLowering::emitPrologue(MachineFunction &MF,
                                      MachineBasicBlock &MBB) const {
+  const TargetInstrInfo &TII = *MF.getSubtarget().getInstrInfo();
+  DebugLoc DL;
+  if (C166::interruptNumber(MF.getFunction()) && usesMDUnit(MF))
+    BuildMI(MBB, MBB.begin(), DL, TII.get(C166::SAVEMD))
+        .setMIFlag(MachineInstr::FrameSetup);
+
   uint64_t Bytes = localBytes(MF);
   if (!Bytes)
     return;
-  const TargetInstrInfo &TII = *MF.getSubtarget().getInstrInfo();
   MachineBasicBlock::iterator I = MBB.begin();
   while (I != MBB.end() && I->getFlag(MachineInstr::FrameSetup))
     ++I;
-  DebugLoc DL;
   BuildMI(MBB, I, DL, TII.get(C166::SUBri), C166::R0)
       .addReg(C166::R0)
       .addImm(Bytes)
@@ -40,15 +57,32 @@ void C166FrameLowering::emitPrologue(MachineFunction &MF,
 
 void C166FrameLowering::emitEpilogue(MachineFunction &MF,
                                      MachineBasicBlock &MBB) const {
+  const TargetInstrInfo &TII = *MF.getSubtarget().getInstrInfo();
+  MachineBasicBlock::iterator Term = MBB.getFirstTerminator();
+  DebugLoc DL = Term != MBB.end() ? Term->getDebugLoc() : DebugLoc();
+
+  if (C166::interruptNumber(MF.getFunction())) {
+    if (Term != MBB.end() && Term->getOpcode() == C166::RET) {
+      Term = BuildMI(MBB, Term, DL, TII.get(C166::RETI));
+      std::next(Term)->eraseFromParent();
+    }
+    if (usesMDUnit(MF))
+      BuildMI(MBB, Term, DL, TII.get(C166::RESTOREMD))
+          .setMIFlag(MachineInstr::FrameDestroy);
+  }
+
   uint64_t Bytes = localBytes(MF);
   if (!Bytes)
     return;
-  const TargetInstrInfo &TII = *MF.getSubtarget().getInstrInfo();
   MachineBasicBlock::iterator I = MBB.getFirstTerminator();
+  while (I != MBB.begin() &&
+         std::prev(I)->getFlag(MachineInstr::FrameDestroy) &&
+         std::prev(I)->getOpcode() != C166::RESTOREMD)
+    --I;
+  // Before the saved registers are popped, and before RESTOREMD.
   while (I != MBB.begin() &&
          std::prev(I)->getFlag(MachineInstr::FrameDestroy))
     --I;
-  DebugLoc DL = I != MBB.end() ? I->getDebugLoc() : DebugLoc();
   BuildMI(MBB, I, DL, TII.get(C166::ADDri), C166::R0)
       .addReg(C166::R0)
       .addImm(Bytes)

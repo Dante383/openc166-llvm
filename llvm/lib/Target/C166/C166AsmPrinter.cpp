@@ -11,6 +11,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "C166.h"
+#include "C166Globals.h"
 #include "C166TargetMachine.h"
 #include "MCTargetDesc/C166InstPrinter.h"
 #include "MCTargetDesc/C166TargetStreamer.h"
@@ -43,6 +44,8 @@ class C166AsmPrinter : public AsmPrinter {
   /// Names defined elsewhere that this module uses, as "name : TYPE".
   SetVector<std::string, std::vector<std::string>, std::set<std::string>>
       Externals;
+  /// Interrupt functions with a vector: (number, symbol).
+  std::vector<std::pair<int, MCSymbol *>> Vectors;
   /// The source position of the last line marker written.
   const DIFile *MarkerFile = nullptr;
   unsigned MarkerLine = 0;
@@ -59,9 +62,14 @@ public:
   void emitInstruction(const MachineInstr *MI) override;
   void emitFunctionBodyEnd() override;
   void emitGlobalVariable(const GlobalVariable *GV) override;
+  void emitFixedVariable(const GlobalVariable *GV);
   void emitEndOfAsmFile(Module &M) override;
+  void emitFunctionEntryLabel() override;
+  bool PrintAsmOperand(const MachineInstr *MI, unsigned OpNo,
+                       const char *ExtraCode, raw_ostream &OS) override;
 
 private:
+  MCSymbol *symbolFor(const GlobalValue *GV);
   MCOperand lowerOperand(const MachineOperand &MO);
   MCOperand lowerSymbol(const MCSymbol *Sym, int64_t Offset);
   void lowerInstruction(const MachineInstr *MI, MCInst &Inst);
@@ -92,6 +100,65 @@ bool C166AsmPrinter::doInitialization(Module &M) {
   return AsmPrinter::doInitialization(M);
 }
 
+/// The A166 name of a global. SFRs and SFR bits are used by the names the
+/// register file gives them (P2, IEN, P2.3); a bit of a C variable from
+/// _atbit(bw, 3) is "_bw.3". Names defined elsewhere get an EXTRN.
+MCSymbol *C166AsmPrinter::symbolFor(const GlobalValue *GV) {
+  if (C166::isSFR(GV) || (C166::isBit(GV) && !GV->getName().contains('.')))
+    return OutContext.getOrCreateSymbol(GV->getName());
+  StringRef Name = GV->getName();
+  if (Name.starts_with("\1") && Name.contains('.')) {
+    auto [Base, Bit] = Name.drop_front().split('.');
+    const GlobalValue *BaseGV = GV->getParent()->getNamedValue(Base);
+    if (!BaseGV || C166::isSFR(BaseGV))
+      return OutContext.getOrCreateSymbol(Base + "." + Bit);
+    MCSymbol *BaseSym = getSymbol(BaseGV);
+    if (BaseGV->isDeclaration())
+      Externals.insert(BaseSym->getName().str() + " : WORD");
+    return OutContext.getOrCreateSymbol(BaseSym->getName() + "." + Bit);
+  }
+  MCSymbol *Sym = getSymbol(GV);
+  if (GV->isDeclaration())
+    Externals.insert(Sym->getName().str() +
+                     (isa<Function>(GV) ? " : NEAR" : " : WORD"));
+  return Sym;
+}
+
+// Operands of inline assembly: %0 prints a register, a number or a
+// symbol (with "i"(&var), the A166 name of var).
+bool C166AsmPrinter::PrintAsmOperand(const MachineInstr *MI, unsigned OpNo,
+                                     const char *ExtraCode, raw_ostream &OS) {
+  if (ExtraCode && ExtraCode[0])
+    return AsmPrinter::PrintAsmOperand(MI, OpNo, ExtraCode, OS);
+  const MachineOperand &MO = MI->getOperand(OpNo);
+  switch (MO.getType()) {
+  case MachineOperand::MO_Register:
+    OS << C166InstPrinter::getRegisterName(MO.getReg());
+    return false;
+  case MachineOperand::MO_Immediate:
+    OS << MO.getImm();
+    return false;
+  case MachineOperand::MO_GlobalAddress:
+    OS << symbolFor(MO.getGlobal())->getName();
+    if (MO.getOffset())
+      OS << '+' << MO.getOffset();
+    return false;
+  default:
+    return true;
+  }
+}
+
+void C166AsmPrinter::emitFunctionEntryLabel() {
+  AsmPrinter::emitFunctionEntryLabel();
+  std::optional<int> N = C166::interruptNumber(MF->getFunction());
+  if (!N)
+    return;
+  // A166 wants RETI inside an interrupt procedure (PROC TASK).
+  OutStreamer->emitRawText(CurrentFnSym->getName() + "?T\tPROC\tTASK");
+  if (*N >= 0)
+    Vectors.push_back({*N, CurrentFnSym});
+}
+
 MCOperand C166AsmPrinter::lowerSymbol(const MCSymbol *Sym, int64_t Offset) {
   const MCExpr *Expr = MCSymbolRefExpr::create(Sym, OutContext);
   if (Offset)
@@ -110,13 +177,8 @@ MCOperand C166AsmPrinter::lowerOperand(const MachineOperand &MO) {
     return MCOperand::createImm(MO.getImm());
   case MachineOperand::MO_MachineBasicBlock:
     return lowerSymbol(MO.getMBB()->getSymbol(), 0);
-  case MachineOperand::MO_GlobalAddress: {
-    const GlobalValue *GV = MO.getGlobal();
-    if (GV->isDeclaration())
-      Externals.insert(getSymbol(GV)->getName().str() +
-                       (isa<Function>(GV) ? " : NEAR" : " : WORD"));
-    return lowerSymbol(getSymbol(GV), MO.getOffset());
-  }
+  case MachineOperand::MO_GlobalAddress:
+    return lowerSymbol(symbolFor(MO.getGlobal()), MO.getOffset());
   case MachineOperand::MO_ExternalSymbol: {
     MCSymbol *Sym = GetExternalSymbolSymbol(MO.getSymbolName());
     Externals.insert(Sym->getName().str() + " : NEAR");
@@ -163,6 +225,10 @@ bool C166AsmPrinter::expandPseudo(const MachineInstr *MI) {
     emit(MI->getOpcode() == C166::BRCCrr ? C166::CMPrr : C166::CMPri,
          {Op(0), Op(1)});
     emit(C166::JMPcc, {Op(2), Op(3)});
+    return true;
+  case C166::BITLD:
+    emit(C166::MOVri, {Op(0), MCOperand::createImm(0)});
+    emit(C166::BMOVrb, {Op(0), Op(1)});
     return true;
   case C166::ADD32:
   case C166::SUB32: {
@@ -229,6 +295,8 @@ void C166AsmPrinter::emitInstruction(const MachineInstr *MI) {
 }
 
 void C166AsmPrinter::emitFunctionBodyEnd() {
+  if (C166::interruptNumber(MF->getFunction()))
+    OutStreamer->emitRawText(CurrentFnSym->getName() + "?T\tENDP");
   // What follows the function is not C source any more.
   if (MarkerFile)
     OutStreamer->emitRawText("# 0");
@@ -244,6 +312,15 @@ void C166AsmPrinter::emitFunctionBodyEnd() {
 /// across modules in the same order, so the startup code copies one onto
 /// the other in one go.
 void C166AsmPrinter::emitGlobalVariable(const GlobalVariable *GV) {
+  // _sfrbit and _atbit() bits are names of bits that exist elsewhere: no
+  // storage.
+  if (C166::isBit(GV) || C166::isSFR(GV))
+    return;
+  if (!GV->isDeclarationForLinker() && GV->hasInitializer() &&
+      (C166::isBitword(GV) || C166::atAddress(GV))) {
+    emitFixedVariable(GV);
+    return;
+  }
   if (GV->isDeclarationForLinker() || !GV->hasInitializer() ||
       GV->hasSection()) {
     AsmPrinter::emitGlobalVariable(GV);
@@ -278,10 +355,52 @@ void C166AsmPrinter::emitGlobalVariable(const GlobalVariable *GV) {
   emitGlobalConstant(DL, GV->getInitializer());
 }
 
+/// _bitword variables (in the bit-addressable RAM, cleared at startup like
+/// C166_BSS) and _at() variables (a section AT the address: space for a
+/// variable, the bytes for a constant).
+void C166AsmPrinter::emitFixedVariable(const GlobalVariable *GV) {
+  const DataLayout &DL = GV->getDataLayout();
+  MCSymbol *Sym = getSymbol(GV);
+  uint64_t Size = DL.getTypeAllocSize(GV->getValueType());
+  bool Rom = GV->isConstant();
+  bool Zero = GV->getInitializer()->isNullValue();
+  std::string Section;
+  if (C166::isBitword(GV)) {
+    if (!Zero)
+      report_fatal_error("C166: a _bitword cannot have an initial value");
+    Section = ".c166.bitword";
+  } else {
+    if (!Rom && !Zero)
+      report_fatal_error("C166: _at() variables cannot have an initial "
+                         "value; make them const or leave them out");
+    Section = (Rom ? ".c166.at.rom." : ".c166.at.ram.") +
+              utohexstr(*C166::atAddress(GV));
+  }
+  OutStreamer->switchSection(
+      OutContext.getELFSection(Section, ELF::SHT_PROGBITS, 0));
+  emitLinkage(GV, Sym);
+  if (C166::isBitword(GV))
+    emitAlignment(Align(2), GV);
+  OutStreamer->emitLabel(Sym);
+  if (Rom)
+    emitGlobalConstant(DL, GV->getInitializer());
+  else
+    OutStreamer->emitZeros(Size);
+}
+
 void C166AsmPrinter::emitEndOfAsmFile(Module &M) {
+  // Interrupt vectors: JMPS to the function at 4 * number.
+  for (auto [N, Sym] : Vectors) {
+    OutStreamer->switchSection(OutContext.getELFSection(
+        ".c166.vector." + utostr(N), ELF::SHT_PROGBITS, ELF::SHF_EXECINSTR));
+    OutStreamer->emitRawText("\tJMPS\tSEG " + Sym->getName() + ", " +
+                             Sym->getName());
+  }
+
   // Data that is only read or written by address still needs its EXTRN.
   for (const GlobalVariable &GV : M.globals())
-    if (GV.isDeclaration() && !GV.use_empty())
+    if (GV.isDeclaration() && !GV.use_empty() && !C166::isSFR(&GV) &&
+        !C166::isBit(&GV))
       Externals.insert(getSymbol(&GV)->getName().str() + " : WORD");
   for (const std::string &E : Externals)
     OutStreamer->emitRawText("\tEXTRN\t" + E);

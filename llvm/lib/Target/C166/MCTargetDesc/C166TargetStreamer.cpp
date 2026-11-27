@@ -9,6 +9,7 @@
 #include "C166TargetStreamer.h"
 #include "llvm/MC/MCSection.h"
 #include "llvm/Support/FormattedStream.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/Path.h"
 
 using namespace llvm;
@@ -38,14 +39,29 @@ void C166TargetAsmStreamer::start(raw_ostream &Out) {
   Started = true;
   // No macro processing, as in Keil C166's output: LLVM's comments contain
   // '%', which would start an MPL call. C names are case-sensitive.
-  Out << "$NOMACRO\n$CASE\n";
+  // The register file gives the SFR and bit names (P2, IEN) that _sfr and
+  // _sfrbit declarations use.
+  Out << "$NOMACRO\n$CASE\n$MOD167\n$INCLUDE(REG167.INC)\n";
 }
 
 namespace {
 struct KeilSection {
   std::string Name;
-  const char *Attributes;
+  std::string Attributes;
 };
+
+/// A166 hexadecimal: 0E000H.
+std::string hex(uint64_t V) {
+  std::string S = utohexstr(V);
+  if (!isDigit(S[0]))
+    S = "0" + S;
+  return S + "H";
+}
+std::string hex(StringRef HexDigits) {
+  uint64_t V = 0;
+  HexDigits.getAsInteger(16, V);
+  return hex(V);
+}
 } // namespace
 
 // Code and constants are named after the module, as TASKING names them
@@ -56,8 +72,22 @@ struct KeilSection {
 //   C166_DATA       initialised variables
 //   C166_DATA_INIT  their initial values, copied to C166_DATA at startup
 static KeilSection classify(StringRef ELFName, const std::string &Module) {
-  if (ELFName.starts_with(".text"))
+  if (ELFName.starts_with(".text") || ELFName.starts_with(".c166.interrupt"))
     return {Module + "_PR", "CODE WORD PUBLIC 'CPROGRAM'"};
+  StringRef Rest = ELFName;
+  if (Rest.consume_front(".c166.vector.")) {
+    unsigned N = 0;
+    Rest.getAsInteger(10, N);
+    return {"C166_VEC_" + Rest.str(),
+            "CODE WORD AT " + hex(4 * N)};
+  }
+  bool Rom = Rest.consume_front(".c166.at.rom.");
+  if (Rom || Rest.consume_front(".c166.at.ram."))
+    return {"C166_AT_" + Rest.str(),
+            std::string("DATA BYTE AT ") + hex(Rest) +
+                (Rom ? " 'CNEARROM'" : " 'CNEAR'")};
+  if (ELFName == ".c166.bitword")
+    return {"C166_BITWORD", "DATA BITADDRESSABLE PUBLIC 'CBITWORDS'"};
   if (ELFName.starts_with(".rodata"))
     return {Module + "_NC", "DATA WORD PUBLIC 'CNEARROM'"};
   if (ELFName.starts_with(".bss"))

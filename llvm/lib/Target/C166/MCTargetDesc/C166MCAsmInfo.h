@@ -27,7 +27,7 @@ public:
     return nullptr;
   }
 
-  /// A166 names: letters, digits, '_' and '?'.
+  /// A166 names: letters, digits, '_' and '?', and '.' in bit names.
   bool isAcceptableChar(char C) const override;
 
   bool printAlignmentDirective(raw_ostream &OS, Align Alignment,

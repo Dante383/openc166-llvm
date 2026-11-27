@@ -372,5 +372,54 @@ def CALLI : C166Inst<2, (outs), (ins GPR:$rs, variable_ops),
 def : Pat<(C166call tglobaladdr:$dst), (CALL tglobaladdr:$dst)>;
 def : Pat<(C166call texternalsym:$dst), (CALL texternalsym:$dst)>;
 
-let isReturn = 1, isTerminator = 1, isBarrier = 1, hasSideEffects = 0 in
-def RET : C166Inst<2, (outs), (ins), "RET", [(C166ret)]>;
+let isReturn = 1, isTerminator = 1, isBarrier = 1, hasSideEffects = 0 in {
+def RET  : C166Inst<2, (outs), (ins), "RET", [(C166ret)]>;
+// Interrupt functions return with RETI (the epilogue puts it in place of
+// RET).
+def RETI : C166Inst<2, (outs), (ins), "RETI", []>;
+}
+
+// The multiply/divide unit in an interrupt frame: MDC is cleared (and an
+// interrupted MUL/DIV restarted on RETI, as MDRIU says), then MDH and MDL
+// are saved on the system stack.
+let hasSideEffects = 1, Defs = [PSW] in {
+def SAVEMD    : C166Inst<8, (outs), (ins),
+                         "SCXT\tMDC, #0010H\n\tPUSH\tMDH\n\tPUSH\tMDL", []>;
+def RESTOREMD : C166Inst<6, (outs), (ins),
+                         "POP\tMDL\n\tPOP\tMDH\n\tPOP\tMDC", []>;
+}
+
+//===----------------------------------------------------------------------===//
+// Bits: SFR bits and _atbit() bits, used by their A166 names (IEN, P2.3).
+// They come from _sfrbit/_atbit declarations, which are _Bool variables the
+// back end recognises (C166ISelDAGToDAG.cpp, isBitGlobal).
+//===----------------------------------------------------------------------===//
+
+def bitglobal : PatLeaf<(tglobaladdr), [{
+  return isBitGlobal(cast<GlobalAddressSDNode>(N)->getGlobal());
+}]>;
+def bitsym : Operand<i16>;
+
+let Defs = [PSW] in {
+let mayLoad = 1 in
+def BITLD : C166Pseudo<(outs GPR:$rd), (ins bitsym:$bit), "", []>;
+let mayStore = 1 in {
+def BSET  : C166Inst<2, (outs), (ins bitsym:$bit), "BSET\t$bit", []>;
+def BCLR  : C166Inst<2, (outs), (ins bitsym:$bit), "BCLR\t$bit", []>;
+def BMOVbr : C166Inst<4, (outs), (ins bitsym:$bit, GPR:$rs),
+                      "BMOV\t$bit, $rs.0", []>;
+}
+def BMOVrb : C166Inst<4, (outs), (ins GPR:$rd, bitsym:$bit),
+                      "BMOV\t$rd.0, $bit", []>;
+}
+
+let AddedComplexity = 20 in {
+foreach ld = [zextloadi8, extloadi8] in
+def : Pat<(i16 (ld (C166Wrapper bitglobal:$g))), (BITLD tglobaladdr:$g)>;
+def : Pat<(truncstorei8 (i16 0), (C166Wrapper bitglobal:$g)),
+          (BCLR tglobaladdr:$g)>;
+def : Pat<(truncstorei8 (i16 1), (C166Wrapper bitglobal:$g)),
+          (BSET tglobaladdr:$g)>;
+def : Pat<(truncstorei8 GPR:$v, (C166Wrapper bitglobal:$g)),
+          (BMOVbr tglobaladdr:$g, GPR:$v)>;
+}

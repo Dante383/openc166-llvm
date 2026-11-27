@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "C166.h"
+#include "C166Globals.h"
 #include "C166SelectionDAGInfo.h"
 #include "C166TargetMachine.h"
 #include "llvm/CodeGen/SelectionDAGISel.h"
@@ -14,6 +15,8 @@
 using namespace llvm;
 
 #define DEBUG_TYPE "c166-isel"
+
+static bool isBitGlobal(const GlobalValue *GV) { return C166::isBit(GV); }
 #define PASS_NAME "C166 DAG->DAG Pattern Instruction Selection"
 
 namespace {

@@ -9,6 +9,7 @@
 #include "C166RegisterInfo.h"
 #include "C166.h"
 #include "C166FrameLowering.h"
+#include "C166Globals.h"
 #include "llvm/ADT/BitVector.h"
 #include "C166InstrInfo.h"
 #include "llvm/CodeGen/MachineFrameInfo.h"
@@ -26,6 +27,8 @@ C166RegisterInfo::C166RegisterInfo() : C166GenRegisterInfo(0) {}
 
 const MCPhysReg *
 C166RegisterInfo::getCalleeSavedRegs(const MachineFunction *MF) const {
+  if (MF && C166::interruptNumber(MF->getFunction()))
+    return CSR_C166_Interrupt_SaveList;
   return CSR_C166_SaveList;
 }
 

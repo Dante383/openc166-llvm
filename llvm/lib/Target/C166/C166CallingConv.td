@@ -19,3 +19,7 @@ def RetCC_C166 : CallingConv<[
 ]>;
 
 def CSR_C166 : CalleeSavedRegs<(add R6, R7, R8, R9)>;
+
+// An interrupt function saves every register it uses (R0 is the user stack
+// pointer of the interrupted code, which it shares).
+def CSR_C166_Interrupt : CalleeSavedRegs<(add (sequence "R%u", 1, 15))>;

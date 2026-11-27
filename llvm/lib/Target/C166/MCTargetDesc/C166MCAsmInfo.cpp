@@ -52,14 +52,15 @@ bool C166MCAsmInfo::printAlignmentDirective(raw_ostream &OS, Align Alignment,
                                             std::optional<int64_t> Value,
                                             unsigned ValueSize,
                                             unsigned MaxBytesToEmit) const {
-  // Words are the largest alignment the C166 needs; A166 has only EVEN.
-  if (Alignment.value() > 2)
-    report_fatal_error("C166: alignment above 2 bytes cannot be expressed");
-  if (Alignment.value() == 2)
+  // Words are the largest alignment the C166 needs, and A166 has only
+  // EVEN. LLVM asks for more on its own (16 bytes for any large initialised
+  // global), so anything above 2 bytes gets word alignment too.
+  if (Alignment.value() >= 2)
     OS << "\tEVEN";
   return true;
 }
 
 bool C166MCAsmInfo::isAcceptableChar(char C) const {
-  return isAlnum(C) || C == '_' || C == '?';
+  // '.' only appears in bit names (P2.3); C names never contain it.
+  return isAlnum(C) || C == '_' || C == '?' || C == '.';
 }
