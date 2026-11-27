@@ -41,6 +41,12 @@ def C166call     : SDNode<"C166ISD::CALL", SDT_C166Call,
 def C166brcc     : SDNode<"C166ISD::BRCC", SDT_C166BrCC, [SDNPHasChain]>;
 // (true value, false value, lhs, rhs, condition).
 def C166selectcc : SDNode<"C166ISD::SELECT_CC", SDT_C166SelectCC>;
+// 32-bit add/subtract on word halves: (lo, hi) of a op (lo, hi) of b.
+def SDT_C166Arith32 : SDTypeProfile<2, 4, [SDTCisVT<0, i16>, SDTCisVT<1, i16>,
+                                           SDTCisVT<2, i16>, SDTCisVT<3, i16>,
+                                           SDTCisVT<4, i16>, SDTCisVT<5, i16>]>;
+def C166add32 : SDNode<"C166ISD::ADD32", SDT_C166Arith32>;
+def C166sub32 : SDNode<"C166ISD::SUB32", SDT_C166Arith32>;
 
 def SDT_C166CallSeqStart : SDCallSeqStart<[SDTCisVT<0, i16>,
                                            SDTCisVT<1, i16>]>;
@@ -259,6 +265,25 @@ defm SHR  : Shift<"SHR",  srl>;
 defm ASHR : Shift<"ASHR", sra>;
 defm ROL  : Shift<"ROL",  rotl>;
 defm ROR  : Shift<"ROR",  rotr>;
+
+// 32-bit add and subtract: ADD + ADDC, SUB + SUBC. The carry passes
+// through the flags, which every register copy changes, so each pair is one
+// pseudo instruction until it is printed.
+def ADDCrr : C166Inst<2, (outs), (ins GPR:$a, GPR:$b), "ADDC\t$a, $b", []>;
+def SUBCrr : C166Inst<2, (outs), (ins GPR:$a, GPR:$b), "SUBC\t$a, $b", []>;
+let Constraints = "$alo = $lo, $ahi = $hi", Defs = [PSW] in {
+let isCommutable = 1 in
+def ADD32 : C166Pseudo<(outs GPR:$lo, GPR:$hi),
+                       (ins GPR:$alo, GPR:$ahi, GPR:$blo, GPR:$bhi), "",
+                       [(set GPR:$lo, GPR:$hi,
+                             (C166add32 GPR:$alo, GPR:$ahi, GPR:$blo,
+                                        GPR:$bhi))]>;
+def SUB32 : C166Pseudo<(outs GPR:$lo, GPR:$hi),
+                       (ins GPR:$alo, GPR:$ahi, GPR:$blo, GPR:$bhi), "",
+                       [(set GPR:$lo, GPR:$hi,
+                             (C166sub32 GPR:$alo, GPR:$ahi, GPR:$blo,
+                                        GPR:$bhi))]>;
+}
 
 //===----------------------------------------------------------------------===//
 // Multiply and divide through MDH:MDL. Each is one pseudo instruction until

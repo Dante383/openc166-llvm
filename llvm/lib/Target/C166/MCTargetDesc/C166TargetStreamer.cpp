@@ -43,21 +43,28 @@ void C166TargetAsmStreamer::start(raw_ostream &Out) {
 
 namespace {
 struct KeilSection {
-  const char *Suffix;
+  std::string Name;
   const char *Attributes;
 };
 } // namespace
 
-// Section names and classes after TASKING Classic's (C compiler manual,
-// "Naming convention"), for the small memory model.
-static KeilSection classify(StringRef ELFName) {
+// Code and constants are named after the module, as TASKING names them
+// ("main.c" -> MAIN_PR). Variables go into sections shared by all modules,
+// which openc166 combines in module order, so the startup code finds all
+// of them through ?SECTION_START?/?SECTION_SIZE?:
+//   C166_BSS        zero-initialised variables, cleared by the startup code
+//   C166_DATA       initialised variables
+//   C166_DATA_INIT  their initial values, copied to C166_DATA at startup
+static KeilSection classify(StringRef ELFName, const std::string &Module) {
   if (ELFName.starts_with(".text"))
-    return {"_PR", "CODE WORD PUBLIC 'CPROGRAM'"};
+    return {Module + "_PR", "CODE WORD PUBLIC 'CPROGRAM'"};
   if (ELFName.starts_with(".rodata"))
-    return {"_NC", "DATA WORD PUBLIC 'CNEARROM'"};
+    return {Module + "_NC", "DATA WORD PUBLIC 'CNEARROM'"};
   if (ELFName.starts_with(".bss"))
-    return {"_NB", "DATA WORD PUBLIC 'CNEAR'"};
-  return {"_NI", "DATA WORD PUBLIC 'CINITIRAM'"};
+    return {"C166_BSS", "DATA WORD PUBLIC 'CNEAR'"};
+  if (ELFName.starts_with(".c166.data_init"))
+    return {"C166_DATA_INIT", "DATA WORD PUBLIC 'CNEARROM'"};
+  return {"C166_DATA", "DATA WORD PUBLIC 'CNEAR'"};
 }
 
 void C166TargetAsmStreamer::changeSection(const MCSection *CurSection,
@@ -65,8 +72,8 @@ void C166TargetAsmStreamer::changeSection(const MCSection *CurSection,
                                           uint32_t SubSection,
                                           raw_ostream &Out) {
   start(Out);
-  KeilSection K = classify(Section->getName());
-  std::string Name = ModuleName + K.Suffix;
+  KeilSection K = classify(Section->getName(), ModuleName);
+  const std::string &Name = K.Name;
   if (Name == OpenSection)
     return;
   if (!OpenSection.empty())

@@ -34,7 +34,9 @@ C166MCAsmInfo::C166MCAsmInfo(const Triple &TT, const MCTargetOptions &Options)
 
   Data8bitsDirective = "\tDB\t";
   Data16bitsDirective = "\tDW\t";
-  Data32bitsDirective = "\tDD\t";
+  // No DD: A166 aligns DD to 4 bytes, and a label on its own line keeps
+  // the address before the alignment. 32-bit values are written as two DW.
+  Data32bitsDirective = nullptr;
   Data64bitsDirective = nullptr;
   ZeroDirective = "\tDSB\t";
   AsciiDirective = nullptr;

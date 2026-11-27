@@ -157,6 +157,10 @@ C166TargetLowering::C166TargetLowering(const TargetMachine &TM,
   setOperationAction(ISD::STACKSAVE, MVT::Other, Expand);
   setOperationAction(ISD::STACKRESTORE, MVT::Other, Expand);
 
+  // 32-bit add/subtract become ADD32/SUB32 (ADD+ADDC, SUB+SUBC).
+  setOperationAction(ISD::ADD, MVT::i32, Custom);
+  setOperationAction(ISD::SUB, MVT::i32, Custom);
+
   setOperationAction(ISD::VASTART, MVT::Other, Custom);
   setOperationAction(ISD::VAARG, MVT::Other, Expand);
   setOperationAction(ISD::VACOPY, MVT::Other, Expand);
@@ -491,6 +495,28 @@ C166TargetLowering::LowerReturn(SDValue Chain, CallingConv::ID CallConv,
   if (Glue.getNode())
     RetOps.push_back(Glue);
   return DAG.getNode(C166ISD::RET, DL, MVT::Other, RetOps);
+}
+
+void C166TargetLowering::ReplaceNodeResults(SDNode *N,
+                                            SmallVectorImpl<SDValue> &Results,
+                                            SelectionDAG &DAG) const {
+  switch (N->getOpcode()) {
+  case ISD::ADD:
+  case ISD::SUB: {
+    assert(N->getValueType(0) == MVT::i32 && "expected a 32-bit operation");
+    SDLoc DL(N);
+    auto [ALo, AHi] = DAG.SplitScalar(N->getOperand(0), DL, MVT::i16, MVT::i16);
+    auto [BLo, BHi] = DAG.SplitScalar(N->getOperand(1), DL, MVT::i16, MVT::i16);
+    unsigned Opc = N->getOpcode() == ISD::ADD ? C166ISD::ADD32 : C166ISD::SUB32;
+    SDValue R = DAG.getNode(Opc, DL, DAG.getVTList(MVT::i16, MVT::i16), ALo,
+                            AHi, BLo, BHi);
+    Results.push_back(DAG.getNode(ISD::BUILD_PAIR, DL, MVT::i32, R.getValue(0),
+                                  R.getValue(1)));
+    return;
+  }
+  default:
+    llvm_unreachable("unexpected node to replace");
+  }
 }
 
 //===----------------------------------------------------------------------===//

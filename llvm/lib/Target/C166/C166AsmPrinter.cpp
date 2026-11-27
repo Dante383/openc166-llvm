@@ -18,10 +18,13 @@
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/CodeGen/AsmPrinter.h"
+#include "llvm/BinaryFormat/ELF.h"
 #include "llvm/CodeGen/MachineInstr.h"
+#include "llvm/CodeGen/TargetLoweringObjectFileImpl.h"
 #include "llvm/IR/DebugInfoMetadata.h"
 #include "llvm/IR/Module.h"
 #include "llvm/MC/MCContext.h"
+#include "llvm/MC/MCSectionELF.h"
 #include "llvm/MC/MCExpr.h"
 #include "llvm/MC/MCInst.h"
 #include "llvm/MC/MCStreamer.h"
@@ -55,6 +58,7 @@ public:
   bool doInitialization(Module &M) override;
   void emitInstruction(const MachineInstr *MI) override;
   void emitFunctionBodyEnd() override;
+  void emitGlobalVariable(const GlobalVariable *GV) override;
   void emitEndOfAsmFile(Module &M) override;
 
 private:
@@ -160,6 +164,13 @@ bool C166AsmPrinter::expandPseudo(const MachineInstr *MI) {
          {Op(0), Op(1)});
     emit(C166::JMPcc, {Op(2), Op(3)});
     return true;
+  case C166::ADD32:
+  case C166::SUB32: {
+    bool Add = MI->getOpcode() == C166::ADD32;
+    emit(Add ? C166::ADDrr : C166::SUBrr, {Op(0), Op(0), Op(4)});
+    emit(Add ? C166::ADDCrr : C166::SUBCrr, {Op(1), Op(5)});
+    return true;
+  }
   case C166::MUL16:
   case C166::MULHS16:
   case C166::MULHU16: {
@@ -223,6 +234,48 @@ void C166AsmPrinter::emitFunctionBodyEnd() {
     OutStreamer->emitRawText("# 0");
   MarkerFile = nullptr;
   MarkerLine = 0;
+}
+
+/// Variables live in RAM, which has no bytes in the image.
+/// Zero-initialised ones only get space, in C166_BSS.
+/// Initialised variables also need their values in ROM. The
+/// variable gets its space in C166_DATA (RAM) and its value goes, at the
+/// same offset, into C166_DATA_INIT (ROM). Both sections are combined
+/// across modules in the same order, so the startup code copies one onto
+/// the other in one go.
+void C166AsmPrinter::emitGlobalVariable(const GlobalVariable *GV) {
+  if (GV->isDeclarationForLinker() || !GV->hasInitializer() ||
+      GV->hasSection()) {
+    AsmPrinter::emitGlobalVariable(GV);
+    return;
+  }
+  const TargetLoweringObjectFile &TLOF = getObjFileLowering();
+  SectionKind Kind = TLOF.getKindForGlobal(GV, TM);
+  if (!Kind.isData() && !Kind.isBSS()) {
+    AsmPrinter::emitGlobalVariable(GV);
+    return;
+  }
+
+  const DataLayout &DL = GV->getDataLayout();
+  MCSymbol *Sym = getSymbol(GV);
+  uint64_t Size = DL.getTypeAllocSize(GV->getValueType());
+  Align Alignment = getGVAlignment(GV, DL);
+
+  OutStreamer->switchSection(TLOF.SectionForGlobal(GV, Kind, TM));
+  emitVisibility(Sym, GV->getVisibility(), true);
+  emitLinkage(GV, Sym);
+  emitAlignment(Alignment, GV);
+  OutStreamer->emitLabel(Sym);
+  // Only space: RAM has no bytes in the image. Zero-initialised variables
+  // are cleared by the startup code.
+  OutStreamer->emitZeros(Size);
+  if (Kind.isBSS())
+    return;
+
+  OutStreamer->switchSection(
+      OutContext.getELFSection(".c166.data_init", ELF::SHT_PROGBITS, 0));
+  emitAlignment(Alignment, GV);
+  emitGlobalConstant(DL, GV->getInitializer());
 }
 
 void C166AsmPrinter::emitEndOfAsmFile(Module &M) {

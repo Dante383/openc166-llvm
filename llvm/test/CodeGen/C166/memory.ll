@@ -57,8 +57,8 @@ define void @store_byte(i16 %v) {
   ret void
 }
 
-; Zero-initialised statics are plain labels in the data section: A166 has
-; no .comm.
+; Zero-initialised variables only get space in C166_BSS (A166 has no
+; .comm); the startup code clears them.
 ; CHECK-LABEL: _static:
 ; CHECK:       MOV R4, _counter
 define i16 @static() {
@@ -66,7 +66,8 @@ define i16 @static() {
   ret i16 %v
 }
 
-; CHECK:     MEMORY_NB SECTION DATA WORD PUBLIC 'CNEAR'
+; CHECK:     C166_BSS SECTION DATA WORD PUBLIC 'CNEAR'
 ; CHECK:     _counter:
+; CHECK-NEXT: DSB 2
 ; CHECK-NOT: .comm
 ; CHECK-NOT: .local

@@ -2647,6 +2647,17 @@ def HexagonSystemLibrary
     DefaultSafeStackGlobals)>;
 
 //===----------------------------------------------------------------------===//
+// C166 Runtime Libcalls
+//===----------------------------------------------------------------------===//
+
+def isC166 : RuntimeLibcallPredicate<"TT.getArch() == Triple::c166">;
+
+// The helpers (__udivsi3, memcpy, ...) come from openc166's runtime and use
+// the C calling convention.
+def C166SystemLibrary
+    : SystemRuntimeLibrary<isC166, (add DefaultRuntimeLibcallImpls)>;
+
+//===----------------------------------------------------------------------===//
 // Lanai Runtime Libcalls
 //===----------------------------------------------------------------------===//
 
