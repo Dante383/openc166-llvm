@@ -55,8 +55,10 @@ static bool CC_C166(unsigned ValNo, MVT ValVT, MVT LocVT,
   if (ArgFlags.isByVal())
     report_fatal_error("C166: structs passed by value are not supported yet");
 
+  // The hidden pointer for a result returned through memory is a pointer,
+  // even where its OrigTy is the (floating-point) result type.
   bool Stack = State.getStackSize() != 0 ||
-               (OrigTy && OrigTy->isFloatingPointTy());
+               (!ArgFlags.isSRet() && OrigTy && OrigTy->isFloatingPointTy());
   if (!Stack && ArgFlags.isSplit()) {
     // The first part of an argument wider than a word: all of its words
     // must fit in the registers that are left.

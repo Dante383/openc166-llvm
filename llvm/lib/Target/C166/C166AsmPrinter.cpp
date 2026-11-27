@@ -24,6 +24,7 @@
 #include "llvm/CodeGen/MachineInstr.h"
 #include "llvm/CodeGen/TargetLoweringObjectFileImpl.h"
 #include "llvm/IR/DebugInfoMetadata.h"
+#include "llvm/IR/GlobalAlias.h"
 #include "llvm/IR/Module.h"
 #include "llvm/MC/MCContext.h"
 #include "llvm/MC/MCSectionELF.h"
@@ -64,6 +65,7 @@ public:
   void emitFunctionBodyEnd() override;
   void emitGlobalVariable(const GlobalVariable *GV) override;
   void emitFixedVariable(const GlobalVariable *GV);
+  void emitGlobalAlias(const Module &M, const GlobalAlias &GA) override;
   void emitEndOfAsmFile(Module &M) override;
   void emitFunctionEntryLabel() override;
   bool PrintAsmOperand(const MachineInstr *MI, unsigned OpNo,
@@ -453,6 +455,18 @@ void C166AsmPrinter::emitFixedVariable(const GlobalVariable *GV) {
     emitGlobalConstant(DL, GV->getInitializer());
   else
     OutStreamer->emitZeros(Size);
+}
+
+/// An alias is "name EQU target" in A166 (LLVM writes "name = target").
+void C166AsmPrinter::emitGlobalAlias(const Module &M, const GlobalAlias &GA) {
+  MCSymbol *Name = getSymbol(&GA);
+  const MCExpr *Target = lowerConstant(GA.getAliasee());
+  emitLinkage(&GA, Name);
+  std::string Text;
+  raw_string_ostream OS(Text);
+  OS << Name->getName() << "\tEQU\t";
+  MAI.printExpr(OS, *Target);
+  OutStreamer->emitRawText(OS.str());
 }
 
 void C166AsmPrinter::emitEndOfAsmFile(Module &M) {
