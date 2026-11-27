@@ -580,13 +580,34 @@ C166TargetLowering::getRegForInlineAsmConstraint(const TargetRegisterInfo *TRI,
   return TargetLowering::getRegForInlineAsmConstraint(TRI, Constraint, VT);
 }
 
+/// The variable behind (Off, Seg) if they are the two halves of a _far or
+/// _huge variable's address (POF/PAG or SOF/SEG of the same symbol): then
+/// the access can name the variable directly. Null otherwise.
+static SDValue namedFarVariable(SDValue Off, SDValue Seg, SelectionDAG &DAG,
+                                int64_t Extra) {
+  if (Off.getOpcode() != C166ISD::WRAPPER || Seg.getOpcode() != C166ISD::WRAPPER)
+    return SDValue();
+  auto *O = dyn_cast<GlobalAddressSDNode>(Off.getOperand(0));
+  auto *S = dyn_cast<GlobalAddressSDNode>(Seg.getOperand(0));
+  if (!O || !S || O->getGlobal() != S->getGlobal() ||
+      O->getOffset() != S->getOffset() || isa<Function>(O->getGlobal()))
+    return SDValue();
+  unsigned OF = O->getTargetFlags(), SF = S->getTargetFlags();
+  if (!((OF == C166::MO_SOF && SF == C166::MO_SEG) ||
+        (OF == C166::MO_POF && SF == C166::MO_PAG)))
+    return SDValue();
+  return DAG.getTargetGlobalAddress(O->getGlobal(), SDLoc(Off), MVT::i16,
+                                    O->getOffset() + Extra);
+}
+
 /// A load through a _far (EXTP) or _huge (EXTS) pointer: word and byte
 /// accesses, a 32-bit value as two words.
 SDValue C166TargetLowering::lowerFarLoad(LoadSDNode *LD, SelectionDAG &DAG,
                                          SDValue &Chain) const {
   SDLoc DL(LD);
   MachineFunction &MF = DAG.getMachineFunction();
-  unsigned Far = LD->getAddressSpace() == 1 ? 1 : 0;
+  // _far pointers have the _huge layout (see lowerAddrSpaceCast): EXTS.
+  unsigned Far = 0;
   auto [Off, Seg] = DAG.SplitScalar(LD->getBasePtr(), DL, MVT::i16, MVT::i16);
   EVT MemVT = LD->getMemoryVT();
   EVT VT = LD->getValueType(0);
@@ -594,10 +615,14 @@ SDValue C166TargetLowering::lowerFarLoad(LoadSDNode *LD, SelectionDAG &DAG,
   auto Access = [&](SDValue O, unsigned Mode, int64_t At, EVT AccVT) {
     MachineMemOperand *MMO = MF.getMachineMemOperand(
         LD->getMemOperand(), At, LocationSize::precise(AccVT.getStoreSize()));
-    return DAG.getMemIntrinsicNode(
-        C166ISD::FARLD, DL, DAG.getVTList(MVT::i16, MVT::Other),
-        {LD->getChain(), O, Seg, DAG.getConstant(Mode | Far, DL, MVT::i16)},
-        AccVT, MMO);
+    SDValue M = DAG.getConstant(Mode | Far, DL, MVT::i16);
+    if (SDValue Sym = namedFarVariable(Off, Seg, DAG, At))
+      return DAG.getMemIntrinsicNode(C166ISD::FARLDA, DL,
+                                     DAG.getVTList(MVT::i16, MVT::Other),
+                                     {LD->getChain(), Sym, M}, AccVT, MMO);
+    return DAG.getMemIntrinsicNode(C166ISD::FARLD, DL,
+                                   DAG.getVTList(MVT::i16, MVT::Other),
+                                   {LD->getChain(), O, Seg, M}, AccVT, MMO);
   };
   if (MemVT == MVT::i32) {
     SDValue Lo = Access(Off, 0, 0, MVT::i16);
@@ -627,7 +652,7 @@ SDValue C166TargetLowering::lowerFarStore(StoreSDNode *ST,
                                           SelectionDAG &DAG) const {
   SDLoc DL(ST);
   MachineFunction &MF = DAG.getMachineFunction();
-  unsigned Far = ST->getAddressSpace() == 1 ? 1 : 0;
+  unsigned Far = 0;
   auto [Off, Seg] = DAG.SplitScalar(ST->getBasePtr(), DL, MVT::i16, MVT::i16);
   EVT MemVT = ST->getMemoryVT();
   SDValue Val = ST->getValue();
@@ -635,10 +660,14 @@ SDValue C166TargetLowering::lowerFarStore(StoreSDNode *ST,
                     EVT AccVT) {
     MachineMemOperand *MMO = MF.getMachineMemOperand(
         ST->getMemOperand(), At, LocationSize::precise(AccVT.getStoreSize()));
-    return DAG.getMemIntrinsicNode(
-        C166ISD::FARST, DL, DAG.getVTList(MVT::Other),
-        {ST->getChain(), V, O, Seg, DAG.getConstant(Mode | Far, DL, MVT::i16)},
-        AccVT, MMO);
+    SDValue M = DAG.getConstant(Mode | Far, DL, MVT::i16);
+    if (SDValue Sym = namedFarVariable(Off, Seg, DAG, At))
+      return DAG.getMemIntrinsicNode(C166ISD::FARSTA, DL,
+                                     DAG.getVTList(MVT::Other),
+                                     {ST->getChain(), V, Sym, M}, AccVT, MMO);
+    return DAG.getMemIntrinsicNode(C166ISD::FARST, DL,
+                                   DAG.getVTList(MVT::Other),
+                                   {ST->getChain(), V, O, Seg, M}, AccVT, MMO);
   };
   if (MemVT == MVT::i32) {
     auto [Lo, Hi] = DAG.SplitScalar(Val, DL, MVT::i16, MVT::i16);
@@ -657,12 +686,23 @@ SDValue C166TargetLowering::lowerFarStore(StoreSDNode *ST,
 }
 
 /// Near -> _far/_huge: the page is in the DPP that bits 15-14 of the near
-/// address select (DPP0 is at 0FE00H). _far <-> _huge: page:offset and
-/// segment:offset are two ways to write the same 24-bit address.
+/// address select (DPP0 is at 0FE00H).
+///
+/// _far and _huge pointers have the same layout here, segment offset and
+/// segment (a linear 24-bit address), and both are accessed with EXTS. A
+/// page:offset layout, as TASKING has it for _far, cannot carry from the
+/// offset into the page in 32-bit arithmetic, and LLVM folds pointer
+/// arithmetic freely (p - 4 + 2 * i), so it would go wrong across a page.
+/// _pof/_pag/_mkfp in c166.h convert. The cost: a _far pointer passed to or
+/// from TASKING-built code has a different layout.
 SDValue C166TargetLowering::lowerAddrSpaceCast(SDValue Op,
                                                SelectionDAG &DAG) const {
   auto *N = cast<AddrSpaceCastSDNode>(Op);
   unsigned Src = N->getSrcAddressSpace(), Dst = N->getDestAddressSpace();
+  if (Src == 1)
+    Src = 2;
+  if (Dst == 1)
+    Dst = 2;
   SDValue P = N->getOperand(0);
   SDLoc DL(Op);
   auto C = [&](uint64_t V) { return DAG.getConstant(V, DL, MVT::i16); };
@@ -716,12 +756,10 @@ void C166TargetLowering::ReplaceNodeResults(SDNode *N,
     Results.push_back(lowerAddrSpaceCast(SDValue(N, 0), DAG));
     return;
   case ISD::GlobalAddress: {
-    // A far function's address: segment offset and segment.
+    // A far function's or _huge variable's address: segment offset and
+    // segment. A _far variable's: page offset and page.
     auto *GA = cast<GlobalAddressSDNode>(N);
-    if (!isa<Function>(GA->getGlobal()))
-      report_fatal_error("C166: _far and _huge variables are not supported "
-                         "yet; use _far/_huge pointers to fixed addresses "
-                         "(_mkhp)");
+    bool Page = false; // _far addresses have the _huge layout too
     SDLoc DL(N);
     auto Part = [&](unsigned Flag) {
       return DAG.getNode(C166ISD::WRAPPER, DL, MVT::i16,
@@ -729,8 +767,9 @@ void C166TargetLowering::ReplaceNodeResults(SDNode *N,
                                                     MVT::i16, GA->getOffset(),
                                                     Flag));
     };
-    Results.push_back(DAG.getNode(ISD::BUILD_PAIR, DL, MVT::i32,
-                                  Part(C166::MO_SOF), Part(C166::MO_SEG)));
+    Results.push_back(DAG.getNode(
+        ISD::BUILD_PAIR, DL, MVT::i32, Part(Page ? C166::MO_POF : C166::MO_SOF),
+        Part(Page ? C166::MO_PAG : C166::MO_SEG)));
     return;
   }
   case ISD::ADD:

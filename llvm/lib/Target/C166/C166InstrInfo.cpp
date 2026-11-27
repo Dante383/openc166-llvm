@@ -253,6 +253,10 @@ unsigned C166InstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
     return 2 + 2;
   case C166::FLDhbz: case C166::FLDhbs: case C166::FLDfbz: case C166::FLDfbs:
     return 2 + 2 + 2;
+  case C166::FLDAhw: case C166::FLDAhbz: case C166::FLDAhbs:
+  case C166::FLDAfw: case C166::FLDAfbz: case C166::FLDAfbs:
+  case C166::FSTAhw: case C166::FSTAhb: case C166::FSTAfw: case C166::FSTAfb:
+    return 4 + 4;
   default:
     return get(MI.getOpcode()).getSize();
   }

@@ -66,6 +66,7 @@ public:
   void emitFunctionBodyEnd() override;
   void emitGlobalVariable(const GlobalVariable *GV) override;
   void emitFixedVariable(const GlobalVariable *GV);
+  void emitFarVariable(const GlobalVariable *GV);
   void emitGlobalAlias(const Module &M, const GlobalAlias &GA) override;
   const MCExpr *lowerConstant(const Constant *CV, const Constant *BaseCV,
                               uint64_t Offset) override;
@@ -197,16 +198,15 @@ MCOperand C166AsmPrinter::lowerOperand(const MachineOperand &MO) {
     const GlobalValue *GV = MO.getGlobal();
     if (MO.getTargetFlags() == C166::MO_NONE &&
         C166::farCodeModel(*GV->getParent()) && !isa<Function>(GV) &&
-        !C166::isSFR(GV) && !C166::isBit(GV))
+        GV->getAddressSpace() == 0 && !C166::isSFR(GV) && !C166::isBit(GV))
       return MCOperand::createExpr(
           MCSpecifierExpr::create(Op.getExpr(), C166MCExpr::SOF, OutContext));
-    if (MO.getTargetFlags() == C166::MO_SOF ||
-        MO.getTargetFlags() == C166::MO_SEG)
+    static const C166MCExpr::Specifier Spec[] = {
+        C166MCExpr::NONE, C166MCExpr::SOF, C166MCExpr::SEG, C166MCExpr::POF,
+        C166MCExpr::PAG};
+    if (MO.getTargetFlags() != C166::MO_NONE)
       return MCOperand::createExpr(MCSpecifierExpr::create(
-          Op.getExpr(),
-          MO.getTargetFlags() == C166::MO_SOF ? C166MCExpr::SOF
-                                              : C166MCExpr::SEG,
-          OutContext));
+          Op.getExpr(), Spec[MO.getTargetFlags()], OutContext));
     return Op;
   }
   case MachineOperand::MO_ExternalSymbol: {
@@ -329,6 +329,45 @@ bool C166AsmPrinter::expandPseudo(const MachineInstr *MI) {
     }
     return true;
   }
+  // A named _huge/_far variable: EXTS #SEG x, #1 / EXTP #PAG x, #1, then
+  // the access with SOF x / POF x as its address.
+  case C166::FLDAhw: case C166::FLDAhbz: case C166::FLDAhbs:
+  case C166::FLDAfw: case C166::FLDAfbz: case C166::FLDAfbs:
+  case C166::FSTAhw: case C166::FSTAhb: case C166::FSTAfw: case C166::FSTAfb: {
+    unsigned Opc = MI->getOpcode();
+    bool Store = Opc == C166::FSTAhw || Opc == C166::FSTAhb ||
+                 Opc == C166::FSTAfw || Opc == C166::FSTAfb;
+    bool Far = Opc == C166::FLDAfw || Opc == C166::FLDAfbz ||
+               Opc == C166::FLDAfbs || Opc == C166::FSTAfw ||
+               Opc == C166::FSTAfb;
+    const MCExpr *Sym = Op(Store ? 1 : 1).getExpr();
+    auto Spec = [&](C166MCExpr::Specifier S) {
+      return MCOperand::createExpr(
+          MCSpecifierExpr::create(Sym, S, OutContext));
+    };
+    emit(Far ? C166::EXTPi : C166::EXTSi,
+         {Spec(Far ? C166MCExpr::PAG : C166MCExpr::SEG),
+          MCOperand::createImm(1)});
+    MCOperand Addr = Spec(Far ? C166MCExpr::POF : C166MCExpr::SOF);
+    switch (Opc) {
+    case C166::FLDAhw: case C166::FLDAfw:
+      emit(C166::MOVra, {Op(0), Addr});
+      break;
+    case C166::FLDAhbz: case C166::FLDAfbz:
+      emit(C166::MOVBZra, {Op(0), Addr});
+      break;
+    case C166::FLDAhbs: case C166::FLDAfbs:
+      emit(C166::MOVBSra, {Op(0), Addr});
+      break;
+    case C166::FSTAhw: case C166::FSTAfw:
+      emit(C166::MOVar, {Addr, Op(0)});
+      break;
+    default:
+      emit(C166::MOVBar, {Addr, Op(0)});
+      break;
+    }
+    return true;
+  }
   case C166::FSThw: case C166::FSThb: case C166::FSTfw: case C166::FSTfb: {
     unsigned Opc = MI->getOpcode();
     bool Far = Opc == C166::FSTfw || Opc == C166::FSTfb;
@@ -435,6 +474,11 @@ void C166AsmPrinter::emitGlobalVariable(const GlobalVariable *GV) {
   // storage.
   if (C166::isBit(GV) || C166::isSFR(GV))
     return;
+  if (GV->getAddressSpace() != 0 && !GV->isDeclarationForLinker() &&
+      GV->hasInitializer()) {
+    emitFarVariable(GV);
+    return;
+  }
   if (!GV->isDeclarationForLinker() && GV->hasInitializer() &&
       (C166::isBitword(GV) || C166::atAddress(GV))) {
     emitFixedVariable(GV);
@@ -482,6 +526,47 @@ void C166AsmPrinter::emitGlobalVariable(const GlobalVariable *GV) {
   emitGlobalConstant(DL, GV->getInitializer());
 }
 
+/// _huge (address space 2) and _far (1) variables. As for near ones,
+/// variables only get space in RAM, in sections that all modules share and
+/// that the startup code clears or fills from their _INIT twins in ROM;
+/// constants go into the module's own ROM section.
+///   _huge: C166_HDATA, C166_HDATA_INIT, C166_HBSS, MODULE_HC (HDATA/HCONST)
+///   _far:  C166_FDATA, C166_FDATA_INIT, C166_FBSS, MODULE_FC (DATA/CONST)
+void C166AsmPrinter::emitFarVariable(const GlobalVariable *GV) {
+  // As in TASKING: the tiny model has no far data.
+  if (!C166::farCodeModel(*GV->getParent()))
+    report_fatal_error("C166: _far and _huge variables need the small "
+                       "memory model, not the tiny one");
+  const DataLayout &DL = GV->getDataLayout();
+  MCSymbol *Sym = getSymbol(GV);
+  uint64_t Size = DL.getTypeAllocSize(GV->getValueType());
+  Align Alignment = getGVAlignment(GV, DL);
+  std::string P = GV->getAddressSpace() == 1 ? ".c166.f" : ".c166.h";
+  bool Zero = GV->getInitializer()->isNullValue();
+  auto Switch = [&](const std::string &Name) {
+    OutStreamer->switchSection(
+        OutContext.getELFSection(Name, ELF::SHT_PROGBITS, ELF::SHF_ALLOC));
+  };
+  if (GV->isConstant()) {
+    Switch(P + "const");
+    emitLinkage(GV, Sym);
+    emitAlignment(Alignment, GV);
+    OutStreamer->emitLabel(Sym);
+    emitGlobalConstant(DL, GV->getInitializer());
+    return;
+  }
+  Switch(P + (Zero ? "bss" : "data"));
+  emitLinkage(GV, Sym);
+  emitAlignment(Alignment, GV);
+  OutStreamer->emitLabel(Sym);
+  OutStreamer->emitZeros(Size);
+  if (Zero)
+    return;
+  Switch(P + "data_init");
+  emitAlignment(Alignment, GV);
+  emitGlobalConstant(DL, GV->getInitializer());
+}
+
 /// _bitword variables (in the bit-addressable RAM, cleared at startup like
 /// C166_BSS) and _at() variables (a section AT the address: space for a
 /// variable, the bytes for a constant).
@@ -520,12 +605,22 @@ void C166AsmPrinter::emitFixedVariable(const GlobalVariable *GV) {
 const MCExpr *C166AsmPrinter::lowerConstant(const Constant *CV,
                                             const Constant *BaseCV,
                                             uint64_t Offset) {
-  if (auto *F = dyn_cast<Function>(CV->stripPointerCasts()))
-    if (CV->getType()->isPointerTy() &&
-        CV->getType()->getPointerAddressSpace() != 0)
-      return MCSpecifierExpr::create(
-          MCSymbolRefExpr::create(symbolFor(F), OutContext), C166MCExpr::FAR,
-          OutContext);
+  // A 32-bit pointer (far function, _far or _huge variable, maybe plus an
+  // offset) in data: two words.
+  if (CV->getType()->isPointerTy() &&
+      CV->getType()->getPointerAddressSpace() != 0) {
+    const DataLayout &DL = getDataLayout();
+    APInt Off(DL.getIndexTypeSizeInBits(CV->getType()), 0);
+    const Value *Base = CV->stripAndAccumulateConstantOffsets(DL, Off, true);
+    if (const auto *GV = dyn_cast<GlobalValue>(Base)) {
+      const MCExpr *E = MCSymbolRefExpr::create(symbolFor(GV), OutContext);
+      if (!Off.isZero())
+        E = MCBinaryExpr::createAdd(
+            E, MCConstantExpr::create(Off.getSExtValue(), OutContext),
+            OutContext);
+      return MCSpecifierExpr::create(E, C166MCExpr::FAR, OutContext);
+    }
+  }
   return AsmPrinter::lowerConstant(CV, BaseCV, Offset);
 }
 

@@ -34,6 +34,7 @@ public:
                           const MCSpecifierExpr &Expr) const override;
   bool printDataValue(raw_ostream &OS, const MCExpr &Value,
                       unsigned Size) const override;
+  void printOperandOf(raw_ostream &OS, const MCExpr &E) const;
 
   bool printAlignmentDirective(raw_ostream &OS, Align Alignment,
                                std::optional<int64_t> Value,

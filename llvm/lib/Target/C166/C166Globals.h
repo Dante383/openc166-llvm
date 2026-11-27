@@ -114,7 +114,16 @@ inline bool isNearFunction(const Function &F) {
 }
 
 /// Operand flags: the parts of a far function address.
-enum OperandFlags : unsigned { MO_NONE = 0, MO_SOF = 1, MO_SEG = 2 };
+/// Operand flags: the parts of a far function or _huge variable address
+/// (segment offset, segment) and of a _far variable address (page offset,
+/// page).
+enum OperandFlags : unsigned {
+  MO_NONE = 0,
+  MO_SOF = 1,
+  MO_SEG = 2,
+  MO_POF = 3,
+  MO_PAG = 4,
+};
 
 } // namespace C166
 } // namespace llvm

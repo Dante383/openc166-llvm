@@ -18,6 +18,9 @@ enum Specifier : unsigned {
   SOF, // segment offset
   SEG, // segment number
   FAR, // a whole far address in data: DW SOF x / DW SEG x
+  POF, // page offset
+  PAG, // page number
+  FARPAGE, // a whole _far address in data: DW POF x / DW PAG x
 };
 
 } // namespace C166MCExpr

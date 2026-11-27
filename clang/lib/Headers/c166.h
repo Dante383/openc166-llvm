@@ -135,21 +135,23 @@ _mulu32(unsigned int __x, unsigned int __y) {
     (_Bool) __r;                                                               \
   })
 
-/* _far and _huge pointers: page offset and page number, segment offset and
- * segment (the low and high word of the pointer). A near pointer is
- * converted through the DPP that selects its page. */
-#define _mkfp(pof, pag)                                                        \
-  ((void _far *)(((unsigned long)(unsigned int)(pag) << 16) |                  \
-                 (unsigned int)(pof)))
+/* _far and _huge pointers. Both hold a linear address, segment offset and
+ * segment (low and high word); _pof and _pag give the page offset and page
+ * number of the same address, _mkfp builds one from them. A near pointer is
+ * converted through the DPP that selects its page. (TASKING keeps _far
+ * pointers as page offset and page number; see docs/c-compiler.md.) */
 #define _mkhp(sof, seg)                                                        \
   ((void _huge *)(((unsigned long)(unsigned int)(seg) << 16) |                 \
                   (unsigned int)(sof)))
 #define _mksp(sof, seg) _mkhp(sof, seg)
-#define _pof(p) ((unsigned int)(unsigned long)(const volatile void _far *)(p))
-#define _pag(p)                                                                \
-  ((unsigned int)((unsigned long)(const volatile void _far *)(p) >> 16))
+#define _mkfp(pof, pag)                                                        \
+  ((void _far *)(((unsigned long)((unsigned int)(pag) >> 2) << 16) |           \
+                 ((((unsigned int)(pag) & 3) << 14) |                          \
+                  ((unsigned int)(pof) & 0x3FFF))))
 #define _sof(p) ((unsigned int)(unsigned long)(const volatile void _huge *)(p))
 #define _seg(p)                                                                \
   ((unsigned int)((unsigned long)(const volatile void _huge *)(p) >> 16))
+#define _pof(p) (_sof(p) & 0x3FFF)
+#define _pag(p) ((_seg(p) << 2) | (_sof(p) >> 14))
 
 #endif /* __C166_H */

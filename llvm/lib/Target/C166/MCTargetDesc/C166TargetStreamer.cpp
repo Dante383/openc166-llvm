@@ -97,6 +97,26 @@ static KeilSection classify(const MCSection *Section,
     return {"C166_AT_" + Rest.str(),
             std::string("DATA BYTE AT ") + hex(Rest) +
                 (Rom ? " 'CNEARROM'" : " 'CNEAR'")};
+  // _huge and _far variables and constants.
+  static const struct {
+    const char *ELF, *Name, *Attributes;
+    bool PerModule;
+  } Far[] = {
+      {".c166.hconst", "_HC", "HCONST WORD PUBLIC 'CHUGEROM'", true},
+      {".c166.hdata_init", "C166_HDATA_INIT", "HCONST WORD PUBLIC 'CHUGEROM'",
+       false},
+      {".c166.hdata", "C166_HDATA", "HDATA WORD PUBLIC 'CHUGE'", false},
+      {".c166.hbss", "C166_HBSS", "HDATA WORD PUBLIC 'CHUGE'", false},
+      {".c166.fconst", "_FC", "CONST WORD PUBLIC 'CFARROM'", true},
+      {".c166.fdata_init", "C166_FDATA_INIT", "CONST WORD PUBLIC 'CFARROM'",
+       false},
+      {".c166.fdata", "C166_FDATA", "DATA WORD PUBLIC 'CFAR'", false},
+      {".c166.fbss", "C166_FBSS", "DATA WORD PUBLIC 'CFAR'", false},
+  };
+  for (const auto &F : Far)
+    if (ELFName == F.ELF)
+      return {F.PerModule ? Module + F.Name : std::string(F.Name),
+              F.Attributes};
   if (ELFName == ".c166.bitword")
     return {"C166_BITWORD", "DATA BITADDRESSABLE PUBLIC 'CBITWORDS'"};
   if (ELFName.starts_with(".rodata"))

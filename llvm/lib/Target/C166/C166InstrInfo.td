@@ -61,6 +61,16 @@ def C166farld : SDNode<"C166ISD::FARLD", SDT_C166FarLd,
                        [SDNPHasChain, SDNPMayLoad, SDNPMemOperand]>;
 def C166farst : SDNode<"C166ISD::FARST", SDT_C166FarSt,
                        [SDNPHasChain, SDNPMayStore, SDNPMemOperand]>;
+// The same for a named _far/_huge variable: (symbol, mode) and
+// (value, symbol, mode), as EXTS #SEG x / EXTP #PAG x and a direct address.
+def SDT_C166FarLdA : SDTypeProfile<1, 2, [SDTCisVT<0, i16>, SDTCisVT<1, i16>,
+                                          SDTCisVT<2, i16>]>;
+def SDT_C166FarStA : SDTypeProfile<0, 3, [SDTCisVT<0, i16>, SDTCisVT<1, i16>,
+                                          SDTCisVT<2, i16>]>;
+def C166farlda : SDNode<"C166ISD::FARLDA", SDT_C166FarLdA,
+                        [SDNPHasChain, SDNPMayLoad, SDNPMemOperand]>;
+def C166farsta : SDNode<"C166ISD::FARSTA", SDT_C166FarStA,
+                        [SDNPHasChain, SDNPMayStore, SDNPMemOperand]>;
 def C166sub32 : SDNode<"C166ISD::SUB32", SDT_C166Arith32>;
 
 def SDT_C166CallSeqStart : SDCallSeqStart<[SDTCisVT<0, i16>,
@@ -384,12 +394,41 @@ foreach sp = ["h", "f"] in {
 }
 }
 def EXTSr : C166Inst<2, (outs), (ins GPR:$seg, imm16:$n), "EXTS\t$seg, #$n", []>;
+def EXTSi : C166Inst<4, (outs), (ins absaddr:$seg, imm16:$n), "EXTS\t#$seg, #$n", []>;
+def EXTPi : C166Inst<4, (outs), (ins absaddr:$pag, imm16:$n), "EXTP\t#$pag, #$n", []>;
+let Defs = [PSW] in {
+let mayLoad = 1 in
+foreach sp = ["h", "f"] in {
+  def FLDA#sp#w  : C166Pseudo<(outs GPR:$rd), (ins absaddr:$sym), "", []>;
+  def FLDA#sp#bz : C166Pseudo<(outs GPR:$rd), (ins absaddr:$sym), "", []>;
+  def FLDA#sp#bs : C166Pseudo<(outs GPR:$rd), (ins absaddr:$sym), "", []>;
+}
+let mayStore = 1 in
+foreach sp = ["h", "f"] in {
+  def FSTA#sp#w : C166Pseudo<(outs), (ins GPR:$v, absaddr:$sym), "", []>;
+  def FSTA#sp#b : C166Pseudo<(outs), (ins GPRL:$v, absaddr:$sym), "", []>;
+}
+}
 def EXTPr : C166Inst<2, (outs), (ins GPR:$pag, imm16:$n), "EXTP\t$pag, #$n", []>;
 def MOVrind : C166Inst<2, (outs GPR:$rd), (ins GPR:$a), "MOV\t$rd, [$a]", []>;
 def MOVind  : C166Inst<2, (outs), (ins GPR:$a, GPR:$v), "MOV\t[$a], $v", []>;
 def MOVBrind : C166Inst<2, (outs GPRLlo:$rd), (ins GPR:$a), "MOVB\t$rd, [$a]", []>;
 def MOVBind  : C166Inst<2, (outs), (ins GPR:$a, GPRLlo:$v), "MOVB\t[$a], $v", []>;
 
+def : Pat<(C166farlda tglobaladdr:$g, (i16 0)), (FLDAhw tglobaladdr:$g)>;
+def : Pat<(C166farlda tglobaladdr:$g, (i16 2)), (FLDAhbz tglobaladdr:$g)>;
+def : Pat<(C166farlda tglobaladdr:$g, (i16 4)), (FLDAhbs tglobaladdr:$g)>;
+def : Pat<(C166farlda tglobaladdr:$g, (i16 1)), (FLDAfw tglobaladdr:$g)>;
+def : Pat<(C166farlda tglobaladdr:$g, (i16 3)), (FLDAfbz tglobaladdr:$g)>;
+def : Pat<(C166farlda tglobaladdr:$g, (i16 5)), (FLDAfbs tglobaladdr:$g)>;
+def : Pat<(C166farsta GPR:$v, tglobaladdr:$g, (i16 0)),
+          (FSTAhw GPR:$v, tglobaladdr:$g)>;
+def : Pat<(C166farsta GPR:$v, tglobaladdr:$g, (i16 2)),
+          (FSTAhb GPR:$v, tglobaladdr:$g)>;
+def : Pat<(C166farsta GPR:$v, tglobaladdr:$g, (i16 1)),
+          (FSTAfw GPR:$v, tglobaladdr:$g)>;
+def : Pat<(C166farsta GPR:$v, tglobaladdr:$g, (i16 3)),
+          (FSTAfb GPR:$v, tglobaladdr:$g)>;
 def : Pat<(C166farld GPR:$o, GPR:$s, (i16 0)), (FLDhw GPR:$o, GPR:$s)>;
 def : Pat<(C166farld GPR:$o, GPR:$s, (i16 2)), (FLDhbz GPR:$o, GPR:$s)>;
 def : Pat<(C166farld GPR:$o, GPR:$s, (i16 4)), (FLDhbs GPR:$o, GPR:$s)>;

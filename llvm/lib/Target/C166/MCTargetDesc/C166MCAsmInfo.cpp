@@ -77,21 +77,42 @@ void C166MCAsmInfo::printSpecifierExpr(raw_ostream &OS,
   case C166MCExpr::SEG:
     OS << "SEG ";
     break;
+  case C166MCExpr::POF:
+    OS << "POF ";
+    break;
+  case C166MCExpr::PAG:
+    OS << "PAG ";
+    break;
   default:
     llvm_unreachable("unknown C166 specifier");
   }
-  printExpr(OS, *Expr.getSubExpr());
+  printOperandOf(OS, *Expr.getSubExpr());
+}
+
+// The operand of SOF, SEG, POF, PAG: A166 reads "SEG x+2" as (SEG x)+2, so
+// anything but a plain name goes in parentheses.
+void C166MCAsmInfo::printOperandOf(raw_ostream &OS, const MCExpr &E) const {
+  if (isa<MCSymbolRefExpr>(E)) {
+    printExpr(OS, E);
+    return;
+  }
+  OS << '(';
+  printExpr(OS, E);
+  OS << ')';
 }
 
 // A far function pointer in data: two words, segment offset first.
 bool C166MCAsmInfo::printDataValue(raw_ostream &OS, const MCExpr &Value,
                                    unsigned Size) const {
   const auto *S = dyn_cast<MCSpecifierExpr>(&Value);
-  if (Size != 4 || !S || S->getSpecifier() != C166MCExpr::FAR)
+  if (Size != 4 || !S ||
+      (S->getSpecifier() != C166MCExpr::FAR &&
+       S->getSpecifier() != C166MCExpr::FARPAGE))
     return false;
-  OS << "\tDW\tSOF ";
-  printExpr(OS, *S->getSubExpr());
-  OS << "\n\tDW\tSEG ";
-  printExpr(OS, *S->getSubExpr());
+  bool Page = S->getSpecifier() == C166MCExpr::FARPAGE;
+  OS << (Page ? "\tDW\tPOF " : "\tDW\tSOF ");
+  printOperandOf(OS, *S->getSubExpr());
+  OS << (Page ? "\n\tDW\tPAG " : "\n\tDW\tSEG ");
+  printOperandOf(OS, *S->getSubExpr());
   return true;
 }
