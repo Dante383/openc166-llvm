@@ -3,7 +3,7 @@
 
 // Types follow TASKING C166 Classic, small memory model.
 
-// CHECK: target datalayout = "e-m:o-p:16:16-i32:16-i64:16-f32:16-f64:16-a:8-n8:16-S16"
+// CHECK: target datalayout = "e-m:o-p:16:16-p1:32:16-p2:32:16-i32:16-i64:16-f32:16-f64:16-a:8-n8:16-S16"
 // CHECK: target triple = "c166"
 
 int i_size = sizeof(int);       // CHECK: @i_size = global i16 2
@@ -11,6 +11,8 @@ int l_size = sizeof(long);      // CHECK: @l_size = global i16 4
 int p_size = sizeof(void *);    // CHECK: @p_size = global i16 2
 int d_size = sizeof(double);    // CHECK: @d_size = global i16 8
 int l_align = _Alignof(long);   // CHECK: @l_align = global i16 2
+int f_size = sizeof(int _far *);  // CHECK: @f_size = global i16 4
+int h_size = sizeof(int _huge *); // CHECK: @h_size = global i16 4
 
 // CHECK: define{{.*}} i16 @add(i16 noundef %a, i16 noundef %b)
 int add(int a, int b) { return a + b; }

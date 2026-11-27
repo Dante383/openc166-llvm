@@ -71,6 +71,32 @@ public:
     return Feature == "c166";
   }
 
+  // _far is address space 1 (page offset, page number) and _huge/_shuge
+  // address space 2 (segment offset, segment): 32-bit pointers, low word
+  // first, as in TASKING C166.
+  static bool isFarOrHuge(LangAS AS) {
+    return isTargetAddressSpace(AS) && (toTargetAddressSpace(AS) == 1 ||
+                                        toTargetAddressSpace(AS) == 2);
+  }
+  uint64_t getPointerWidthV(LangAS AS) const override {
+    return isFarOrHuge(AS) ? 32 : 16;
+  }
+  uint64_t getPointerAlignV(LangAS AS) const override { return 16; }
+  IntType getPtrDiffTypeV(LangAS AS) const override {
+    return isFarOrHuge(AS) ? SignedLong : SignedInt;
+  }
+
+  // A near pointer converts to _far and _huge, a _far one to _huge.
+  bool isAddressSpaceSupersetOf(LangAS A, LangAS B) const override {
+    auto Num = [](LangAS AS) -> unsigned {
+      return isTargetAddressSpace(AS) ? toTargetAddressSpace(AS) : 0;
+    };
+    if (A == B)
+      return true;
+    unsigned NA = Num(A), NB = Num(B);
+    return (NA == 2 && (NB == 0 || NB == 1)) || (NA == 1 && NB == 0);
+  }
+
   ArrayRef<const char *> getGCCRegNames() const override;
 
   ArrayRef<TargetInfo::GCCRegAlias> getGCCRegAliases() const override {

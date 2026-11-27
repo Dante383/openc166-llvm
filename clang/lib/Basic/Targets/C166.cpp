@@ -73,8 +73,12 @@ void C166TargetInfo::getTargetDefines(const LangOptions &Opts,
   Builder.defineMacro("_system", "");
   Builder.defineMacro("_iram", "");
   Builder.defineMacro("_bita", "");
-  for (const char *Far : {"_far", "_huge", "_shuge", "_xnear"})
-    Builder.defineMacro(Far, std::string("_Pragma(\"GCC error \\\"") + Far +
-                                 " is not supported yet (small memory model "
-                                 "only)\\\"\")");
+  // _far and _huge pointers, address spaces 1 and 2 (32-bit). _shuge
+  // objects may be larger than 64 KB; huge pointer arithmetic is 32-bit, so
+  // it is the same as _huge here.
+  Builder.defineMacro("_far", "__attribute__((address_space(1)))");
+  Builder.defineMacro("_huge", "__attribute__((address_space(2)))");
+  Builder.defineMacro("_shuge", "__attribute__((address_space(2)))");
+  Builder.defineMacro("_xnear", "_Pragma(\"GCC error \\\"_xnear is not "
+                                "supported\\\"\")");
 }

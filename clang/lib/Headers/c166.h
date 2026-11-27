@@ -13,8 +13,7 @@
  *
  * _getbit, _putbit, _bfld, _testset and _testclear take a bit-addressable
  * word: an _sfr, an _esfr or a _bitword variable (for _testset and
- * _testclear: an _sfrbit or _atbit() bit). Not yet: _pag, _pof, _seg, _sof,
- * _mkfp, _mkhp, _mksp (far and huge pointers) and the MAC (_CoXXX)
+ * _testclear: an _sfrbit or _atbit() bit). Not yet: the MAC (_CoXXX)
  * intrinsics.
  *
  *===-----------------------------------------------------------------------===
@@ -135,5 +134,22 @@ _mulu32(unsigned int __x, unsigned int __y) {
                      : "memory");                                              \
     (_Bool) __r;                                                               \
   })
+
+/* _far and _huge pointers: page offset and page number, segment offset and
+ * segment (the low and high word of the pointer). A near pointer is
+ * converted through the DPP that selects its page. */
+#define _mkfp(pof, pag)                                                        \
+  ((void _far *)(((unsigned long)(unsigned int)(pag) << 16) |                  \
+                 (unsigned int)(pof)))
+#define _mkhp(sof, seg)                                                        \
+  ((void _huge *)(((unsigned long)(unsigned int)(seg) << 16) |                 \
+                  (unsigned int)(sof)))
+#define _mksp(sof, seg) _mkhp(sof, seg)
+#define _pof(p) ((unsigned int)(unsigned long)(const volatile void _far *)(p))
+#define _pag(p)                                                                \
+  ((unsigned int)((unsigned long)(const volatile void _far *)(p) >> 16))
+#define _sof(p) ((unsigned int)(unsigned long)(const volatile void _huge *)(p))
+#define _seg(p)                                                                \
+  ((unsigned int)((unsigned long)(const volatile void _huge *)(p) >> 16))
 
 #endif /* __C166_H */
