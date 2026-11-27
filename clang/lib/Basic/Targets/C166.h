@@ -27,6 +27,10 @@ class LLVM_LIBRARY_VISIBILITY C166TargetInfo : public TargetInfo {
   static const char *const GCCRegNames[];
 
 public:
+  /// The memory model, as the ABI name: "small" (the default, TASKING's
+  /// small model: far code, near data) or "tiny" (near code and data).
+  std::string ABI = "small";
+
   C166TargetInfo(const llvm::Triple &Triple, const TargetOptions &)
       : TargetInfo(Triple) {
     TLSSupported = false;
@@ -53,7 +57,23 @@ public:
     // C names get a leading underscore, as in TASKING (and the data
     // layout's mangling).
     UserLabelPrefix = "_";
+    setModel();
+  }
+
+  /// Far code (CALLS/RETS, 32-bit function pointers in address space 3)
+  /// except in the tiny model.
+  void setModel() {
+    ProgramAddrSpace = ABI == "tiny" ? 0 : 3;
     resetDataLayout();
+  }
+
+  StringRef getABI() const override { return ABI; }
+  bool setABI(const std::string &Name) override {
+    if (Name != "small" && Name != "tiny")
+      return false;
+    ABI = Name;
+    setModel();
+    return true;
   }
 
   void getTargetDefines(const LangOptions &Opts,
@@ -74,9 +94,11 @@ public:
   // _far is address space 1 (page offset, page number) and _huge/_shuge
   // address space 2 (segment offset, segment): 32-bit pointers, low word
   // first, as in TASKING C166.
+  // Address space 3 holds far functions: segment offset, segment.
   static bool isFarOrHuge(LangAS AS) {
     return isTargetAddressSpace(AS) && (toTargetAddressSpace(AS) == 1 ||
-                                        toTargetAddressSpace(AS) == 2);
+                                        toTargetAddressSpace(AS) == 2 ||
+                                        toTargetAddressSpace(AS) == 3);
   }
   uint64_t getPointerWidthV(LangAS AS) const override {
     return isFarOrHuge(AS) ? 32 : 16;

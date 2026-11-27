@@ -27,7 +27,7 @@ void C166TargetInfo::getTargetDefines(const LangOptions &Opts,
   // TASKING C166/ST10 Classic (C compiler manual v8.9, section 3.5).
   Builder.defineMacro("_C166", "89");
   Builder.defineMacro("_CPUTYPE", "0x167");
-  Builder.defineMacro("_MODEL", "'s'");
+  Builder.defineMacro("_MODEL", ABI == "tiny" ? "'t'" : "'s'");
   Builder.defineMacro("_USMLIB", "_nousm");
   // -mdouble=32 (TASKING's -F) makes double the same as float.
   if (getDoubleWidth() == 32)
@@ -68,8 +68,9 @@ void C166TargetInfo::getTargetDefines(const LangOptions &Opts,
   Builder.defineMacro("_using(bank)", "");
   Builder.defineMacro("_inline", "static inline __attribute__((always_inline))");
   Builder.defineMacro("_noinline", "__attribute__((noinline))");
-  // The small model: all data is near.
-  Builder.defineMacro("_near", "");
+  // Data is near in the tiny and small models. On a function, _near means
+  // CALLA/RET instead of CALLS/RETS: the back end reads the mark.
+  Builder.defineMacro("_near", "__attribute__((section(\".c166.near\")))");
   Builder.defineMacro("_system", "");
   Builder.defineMacro("_iram", "");
   Builder.defineMacro("_bita", "");

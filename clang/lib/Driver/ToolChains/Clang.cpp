@@ -6211,6 +6211,13 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
           << A->getOption().getName() << TripleStr;
   }
 
+  // C166: -mabi=small (TASKING's small model, the default) or -mabi=tiny.
+  if (TC.getArch() == llvm::Triple::c166)
+    if (Arg *A = Args.getLastArg(options::OPT_mabi_EQ)) {
+      CmdArgs.push_back("-target-abi");
+      CmdArgs.push_back(A->getValue());
+    }
+
   if (Arg *A = Args.getLastArg(options::OPT_mdouble_EQ)) {
     if (TC.getArch() == llvm::Triple::avr || TC.getArch() == llvm::Triple::c166)
       A->render(Args, CmdArgs);

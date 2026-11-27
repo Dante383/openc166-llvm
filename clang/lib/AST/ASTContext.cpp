@@ -2470,11 +2470,18 @@ TypeInfo ASTContext::getTypeInfoImpl(const Type *T) const {
     Width = Target->getPointerWidth(AS);
     Align = Target->getPointerAlign(AS);
     break;
-  case Type::Pointer:
-    AS = cast<PointerType>(T)->getPointeeType().getAddressSpace();
+  case Type::Pointer: {
+    QualType Pointee = cast<PointerType>(T)->getPointeeType();
+    AS = Pointee.getAddressSpace();
+    // A pointer to a function points into the program address space, as
+    // CodeGenTypes::getTargetAddressSpace has it.
+    if (Pointee->isFunctionType() && !Pointee.hasAddressSpace() &&
+        Target->getProgramAddressSpace() != 0)
+      AS = getLangASFromTargetAS(Target->getProgramAddressSpace());
     Width = Target->getPointerWidth(AS);
     Align = Target->getPointerAlign(AS);
     break;
+  }
   case Type::MemberPointer: {
     const auto *MPT = cast<MemberPointerType>(T);
     CXXABI::MemberPointerInfo MPI = ABI->getMemberPointerInfo(MPT);

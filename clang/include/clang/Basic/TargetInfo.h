@@ -488,6 +488,10 @@ public:
   /// Returns true if the type is signed; false otherwise.
   static bool isTypeSigned(IntType T);
 
+  /// The address space of functions (the data layout's program address
+  /// space), which pointers to functions point into.
+  unsigned getProgramAddressSpace() const { return ProgramAddrSpace; }
+
   /// Return the width of pointers on this target, for the
   /// specified address space.
   uint64_t getPointerWidth(LangAS AddrSpace) const {
@@ -1954,6 +1958,8 @@ public:
   }
 
 protected:
+  unsigned ProgramAddrSpace = 0;
+
   /// Copy type and layout related info.
   void copyAuxTarget(const TargetInfo *Aux);
   virtual uint64_t getPointerWidthV(LangAS AddrSpace) const {

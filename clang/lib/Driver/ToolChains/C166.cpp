@@ -88,6 +88,13 @@ void c166::Linker::ConstructJob(Compilation &C, const JobAction &JA,
       D.Diag(diag::err_drv_no_such_file)
           << "openc166 runtime (cstart.a66); set OPENC166_RUNTIME, or link "
              "with -nostdlib";
+    // Each memory model has its own runtime: calls and returns differ.
+    if (const Arg *A = Args.getLastArg(options::OPT_mabi_EQ))
+      if (StringRef(A->getValue()) == "tiny" && !Runtime.empty()) {
+        SmallString<256> Tiny(Runtime);
+        llvm::sys::path::append(Tiny, "tiny");
+        Runtime = std::string(Tiny);
+      }
   }
 
   ArgStringList CmdArgs;
