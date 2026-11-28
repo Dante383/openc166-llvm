@@ -183,10 +183,13 @@ def MOVrm  : C166Inst<4, (outs GPR:$rd), (ins memop:$addr),
                       "MOV\t$rd, $addr", [(set GPR:$rd, (load addr:$addr))]>;
 def MOVBrm : C166Inst<4, (outs GPRLlo:$rd), (ins memop:$addr),
                       "MOVB\t$rd, $addr", []>;
+// Direct loads can fold into a JB/JNB on one of their bits.
+let canFoldAsLoad = 1 in {
 def MOVra  : C166Inst<4, (outs GPR:$rd), (ins absaddr:$addr),
                       "MOV\t$rd, $addr", []>;
 def MOVBra : C166Inst<4, (outs GPRLlo:$rd), (ins absaddr:$addr),
                       "MOVB\t$rd, $addr", []>;
+}
 }
 
 let mayStore = 1 in {
@@ -202,7 +205,7 @@ def MOVBar : C166Inst<4, (outs), (ins absaddr:$addr, GPRLlo:$rs),
 
 def MOVBZ : C166Inst<2, (outs GPR:$rd), (ins GPRLlo:$rs), "MOVBZ\t$rd, $rs",
                      []>;
-let mayLoad = 1 in {
+let mayLoad = 1, canFoldAsLoad = 1 in {
 def MOVBZra : C166Inst<4, (outs GPR:$rd), (ins absaddr:$addr),
                        "MOVBZ\t$rd, $addr", []>;
 def MOVBSra : C166Inst<4, (outs GPR:$rd), (ins absaddr:$addr),
@@ -542,6 +545,14 @@ def JBr  : C166Inst<4, (outs), (ins GPR:$r, imm16:$n, brtarget:$dst),
                     "JB\t$r.$n, $dst", []>;
 def JNBr : C166Inst<4, (outs), (ins GPR:$r, imm16:$n, brtarget:$dst),
                     "JNB\t$r.$n, $dst", []>;
+// Bits of a bit-addressable word in memory (0FD7AH.2), from a load and a
+// JB/JNB on a register that C166InstrInfo::optimizeLoadInstr folds.
+let mayLoad = 1 in {
+def JBa  : C166Inst<4, (outs), (ins absaddr:$addr, imm16:$n, brtarget:$dst),
+                    "JB\t$addr.$n, $dst", []>;
+def JNBa : C166Inst<4, (outs), (ins absaddr:$addr, imm16:$n, brtarget:$dst),
+                    "JNB\t$addr.$n, $dst", []>;
+}
 }
 
 def ccEQ  : PatLeaf<(timm), [{ return N->getZExtValue() == C166CC::EQ; }]>;

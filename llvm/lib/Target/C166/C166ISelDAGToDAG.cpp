@@ -84,22 +84,36 @@ void C166DAGToDAGISel::Select(SDNode *N) {
   SelectCode(N);
 }
 
-/// A direct address: a global (not a bit name) or a constant.
+/// A direct address: a global (not a bit name) or a constant. WordOp is the
+/// bit-addressable word it is in, if it is in one (for a byte at an odd
+/// address, HighByte says it is the word's high byte).
 static bool directAddress(SDValue Ptr, SelectionDAG &DAG, SDValue &Op,
-                          bool &BitAddressable) {
+                          bool &BitAddressable, SDValue &WordOp,
+                          bool &HighByte) {
+  HighByte = false;
   if (Ptr.getOpcode() == C166ISD::WRAPPER) {
     auto *GA = dyn_cast<GlobalAddressSDNode>(Ptr.getOperand(0));
     if (!GA || C166::isBit(GA->getGlobal()))
       return false;
     Op = Ptr.getOperand(0);
-    BitAddressable = GA->getOffset() == 0 &&
+    int64_t Off = GA->getOffset();
+    BitAddressable = (Off == 0 || Off == 1) &&
                      C166::isBitAddressable(GA->getGlobal());
+    if (BitAddressable) {
+      HighByte = Off == 1;
+      WordOp = DAG.getTargetGlobalAddress(GA->getGlobal(), SDLoc(Ptr),
+                                          MVT::i16, 0, GA->getTargetFlags());
+    }
     return true;
   }
   if (auto *C = dyn_cast<ConstantSDNode>(Ptr)) {
-    uint64_t A = C->getZExtValue();
+    uint64_t A = C->getZExtValue() & 0xFFFF;
     Op = DAG.getTargetConstant(A, SDLoc(Ptr), MVT::i16);
-    BitAddressable = (A & 1) == 0 && C166::isBitAddressable(A);
+    BitAddressable = C166::isBitAddressable(A);
+    if (BitAddressable) {
+      HighByte = A & 1;
+      WordOp = DAG.getTargetConstant(A & ~1ULL, SDLoc(Ptr), MVT::i16);
+    }
     return true;
   }
   return false;
@@ -123,10 +137,13 @@ bool C166DAGToDAGISel::tryRMW(StoreSDNode *St) {
   if (!Val.hasOneUse())
     return false;
   SDValue Ptr = St->getBasePtr();
-  SDValue AddrOp;
-  bool BitAddressable = false;
-  if (!directAddress(Ptr, *CurDAG, AddrOp, BitAddressable))
+  SDValue AddrOp, WordOp;
+  bool BitAddressable = false, HighByte = false;
+  if (!directAddress(Ptr, *CurDAG, AddrOp, BitAddressable, WordOp, HighByte))
     return false;
+  // A word at an odd address has no bits of its own.
+  if (!Byte && HighByte)
+    BitAddressable = false;
 
   for (unsigned I = 0; I != 2; ++I) {
     if (I == 1 && Opc == ISD::SUB)
@@ -141,22 +158,28 @@ bool C166DAGToDAGISel::tryRMW(StoreSDNode *St) {
 
     unsigned NewOpc = 0;
     SmallVector<SDValue, 3> Ops{AddrOp};
-    if (!Byte && BitAddressable) {
+    if (BitAddressable) {
+      // A byte's bits are those of its word (the high byte's from 8 on).
       if (auto *C = dyn_cast<ConstantSDNode>(Other)) {
-        uint16_t M = C->getZExtValue();
+        uint16_t Width = Byte ? 0xFF : 0xFFFF;
+        uint16_t M = C->getZExtValue() & Width;
+        uint16_t NotM = ~M & Width;
         unsigned Bit = 0;
         if (Opc == ISD::OR && isPowerOf2_32(M)) {
           NewOpc = C166::BSETa;
           Bit = countr_zero(M);
-        } else if (Opc == ISD::AND && isPowerOf2_32(uint16_t(~M))) {
+        } else if (Opc == ISD::AND && isPowerOf2_32(NotM)) {
           NewOpc = C166::BCLRa;
-          Bit = countr_zero(uint16_t(~M));
+          Bit = countr_zero(NotM);
         } else if (Opc == ISD::XOR && isPowerOf2_32(M)) {
           NewOpc = C166::BMOVNa;
           Bit = countr_zero(M);
         }
-        if (NewOpc)
-          Ops.push_back(CurDAG->getTargetConstant(Bit, DL, MVT::i16));
+        if (NewOpc) {
+          Ops[0] = WordOp;
+          Ops.push_back(CurDAG->getTargetConstant(Bit + (HighByte ? 8 : 0),
+                                                  DL, MVT::i16));
+        }
       }
     }
     if (!NewOpc) {

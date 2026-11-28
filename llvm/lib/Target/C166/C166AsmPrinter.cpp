@@ -85,6 +85,8 @@ public:
 private:
   MCSymbol *symbolFor(const GlobalValue *GV);
   MCOperand lowerOperand(const MachineOperand &MO);
+  // Lowering the operands of a bit instruction (BSET, JB, ...).
+  bool BitOperand = false;
   MCOperand lowerSymbol(const MCSymbol *Sym, int64_t Offset);
   void lowerInstruction(const MachineInstr *MI, MCInst &Inst);
   void emit(unsigned Opcode, ArrayRef<MCOperand> Ops);
@@ -158,9 +160,21 @@ bool C166AsmPrinter::PrintAsmOperand(const MachineInstr *MI, unsigned OpNo,
   case MachineOperand::MO_Register:
     OS << C166InstPrinter::getRegisterName(MO.getReg());
     return false;
-  case MachineOperand::MO_Immediate:
-    OS << MO.getImm();
+  case MachineOperand::MO_Immediate: {
+    // Addresses from 8000H on (such as "i"(&*(int *)0xFD10)) in A166 hex,
+    // 0FD10H: a 16-bit one comes as a negative number (-752), and a
+    // decimal word before a bit number reads as a real number (64784.3).
+    int64_t V = MO.getImm();
+    if (V < 0 && V >= -32768)
+      V &= 0xFFFF;
+    if (V >= 0x8000) {
+      std::string Hex = utohexstr(static_cast<uint64_t>(V));
+      OS << (isDigit(Hex[0]) ? "" : "0") << Hex << 'H';
+    } else {
+      OS << V;
+    }
     return false;
+  }
   case MachineOperand::MO_GlobalAddress:
     OS << symbolFor(MO.getGlobal())->getName();
     if (MO.getOffset())
@@ -208,7 +222,7 @@ MCOperand C166AsmPrinter::lowerOperand(const MachineOperand &MO) {
     MCOperand Op = lowerSymbol(symbolFor(MO.getGlobal()), MO.getOffset());
     // Segmented: near data by its address in the first 64 KB.
     const GlobalValue *GV = MO.getGlobal();
-    if (MO.getTargetFlags() == C166::MO_NONE &&
+    if (MO.getTargetFlags() == C166::MO_NONE && !BitOperand &&
         C166::segmentedModel(*GV->getParent()) && !isa<Function>(GV) &&
         !C166::isFarAS(GV->getDataLayout(), GV->getAddressSpace()) &&
         !C166::isSFR(GV) && !C166::isBit(GV))
@@ -246,11 +260,25 @@ MCOperand C166AsmPrinter::lowerOperand(const MachineOperand &MO) {
 
 void C166AsmPrinter::lowerInstruction(const MachineInstr *MI, MCInst &Inst) {
   Inst.setOpcode(MI->getOpcode());
+  // A bit of a word in memory is named by the word's address (_bw.3), not
+  // by its offset (SOF _bw.3, which A166 does not take).
+  switch (MI->getOpcode()) {
+  case C166::BSETa:
+  case C166::BCLRa:
+  case C166::BMOVNa:
+  case C166::JBa:
+  case C166::JNBa:
+    BitOperand = true;
+    break;
+  default:
+    break;
+  }
   for (const MachineOperand &MO : MI->operands()) {
     MCOperand Op = lowerOperand(MO);
     if (Op.isValid())
       Inst.addOperand(Op);
   }
+  BitOperand = false;
 }
 
 void C166AsmPrinter::emit(unsigned Opcode, ArrayRef<MCOperand> Ops) {

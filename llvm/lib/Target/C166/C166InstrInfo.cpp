@@ -8,11 +8,13 @@
 
 #include "C166InstrInfo.h"
 #include "C166.h"
+#include "C166Globals.h"
 #include "C166Subtarget.h"
 #include "MCTargetDesc/C166CondCode.h"
 #include "llvm/CodeGen/MachineFrameInfo.h"
 #include "llvm/CodeGen/MachineInstrBuilder.h"
 #include "llvm/CodeGen/MachineMemOperand.h"
+#include "llvm/CodeGen/MachineRegisterInfo.h"
 
 using namespace llvm;
 
@@ -84,6 +86,8 @@ static bool isCondBranch(unsigned Opc) {
   case C166::JNBb:
   case C166::JBr:
   case C166::JNBr:
+  case C166::JBa:
+  case C166::JNBa:
     return true;
   default:
     return false;
@@ -214,6 +218,12 @@ bool C166InstrInfo::reverseBranchCondition(
   case C166::JNBr:
     Cond[0].setImm(C166::JBr);
     return false;
+  case C166::JBa:
+    Cond[0].setImm(C166::JNBa);
+    return false;
+  case C166::JNBa:
+    Cond[0].setImm(C166::JBa);
+    return false;
   }
   return true;
 }
@@ -272,6 +282,8 @@ bool C166InstrInfo::isBranchOffsetInRange(unsigned BranchOpc,
   case C166::JNBb:
   case C166::JBr:
   case C166::JNBr:
+  case C166::JBa:
+  case C166::JNBa:
     // A signed 8-bit word offset from the next instruction, 4 bytes on;
     // a little margin for the estimate.
     return BrOffset - 4 >= -250 && BrOffset - 4 <= 250;
@@ -284,4 +296,75 @@ bool C166InstrInfo::isBranchOffsetInRange(unsigned BranchOpc,
 MachineBasicBlock *
 C166InstrInfo::getBranchDestBlock(const MachineInstr &MI) const {
   return MI.getOperand(MI.getNumExplicitOperands() - 1).getMBB();
+}
+
+/// A direct load whose only use is a JB/JNB on one of its bits becomes a
+/// JB/JNB on that bit in memory when the word is bit-addressable:
+///   MOVBZ R4, 0FD7BH ; JNB R4.1, L  ->  JNB 0FD7AH.9, L
+/// The load may be volatile: it is still one read, at the branch, and
+/// nothing between it and the branch touches memory.
+MachineInstr *C166InstrInfo::optimizeLoadInstr(MachineInstr &MI,
+                                               const MachineRegisterInfo *MRI,
+                                               Register &FoldAsLoadDefReg,
+                                               MachineInstr *&DefMI,
+                                               MachineInstr *&CopyMI) const {
+  unsigned Opc = MI.getOpcode();
+  if (Opc != C166::JBr && Opc != C166::JNBr)
+    return nullptr;
+  const MachineOperand &RegOp = MI.getOperand(0);
+  if (!RegOp.isReg() || RegOp.getReg() != FoldAsLoadDefReg || RegOp.getSubReg())
+    return nullptr;
+  DefMI = MRI->getVRegDef(FoldAsLoadDefReg);
+  if (!DefMI || DefMI->getParent() != MI.getParent() ||
+      !MRI->hasOneNonDBGUse(FoldAsLoadDefReg))
+    return nullptr;
+  unsigned LdOpc = DefMI->getOpcode();
+  bool Byte = LdOpc == C166::MOVBZra || LdOpc == C166::MOVBra;
+  if (!Byte && LdOpc != C166::MOVra)
+    return nullptr;
+  unsigned Bit = MI.getOperand(1).getImm();
+  if (Byte && Bit >= 8)
+    return nullptr;
+
+  // The bit's word and its number there (a byte at an odd address is the
+  // high byte of its word).
+  MachineOperand Addr = DefMI->getOperand(1);
+  if (Addr.isImm()) {
+    uint64_t A = Addr.getImm() & 0xFFFF;
+    if (!C166::isBitAddressable(A))
+      return nullptr;
+    if (A & 1) {
+      if (!Byte)
+        return nullptr;
+      A -= 1;
+      Bit += 8;
+    }
+    Addr = MachineOperand::CreateImm(A);
+  } else if (Addr.isGlobal()) {
+    if (Addr.getTargetFlags() != C166::MO_NONE ||
+        !C166::isBitAddressable(Addr.getGlobal()))
+      return nullptr;
+    if (Byte && Addr.getOffset() == 1) {
+      Addr.setOffset(0);
+      Bit += 8;
+    } else if (Addr.getOffset() != 0) {
+      return nullptr;
+    }
+  } else {
+    return nullptr;
+  }
+
+  for (auto I = std::next(DefMI->getIterator()); &*I != &MI; ++I)
+    if (I->mayLoadOrStore() || I->isCall() || I->hasUnmodeledSideEffects())
+      return nullptr;
+
+  MachineInstr *New =
+      BuildMI(*MI.getParent(), MI, MI.getDebugLoc(),
+              get(Opc == C166::JBr ? C166::JBa : C166::JNBa))
+          .add(Addr)
+          .addImm(Bit)
+          .add(MI.getOperand(2));
+  New->setMemRefs(*MI.getMF(), DefMI->memoperands());
+  FoldAsLoadDefReg = 0;
+  return New;
 }

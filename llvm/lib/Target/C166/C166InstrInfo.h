@@ -57,6 +57,12 @@ public:
   reverseBranchCondition(SmallVectorImpl<MachineOperand> &Cond) const override;
 
   unsigned getInstSizeInBytes(const MachineInstr &MI) const override;
+
+  MachineInstr *optimizeLoadInstr(MachineInstr &MI,
+                                  const MachineRegisterInfo *MRI,
+                                  Register &FoldAsLoadDefReg,
+                                  MachineInstr *&DefMI,
+                                  MachineInstr *&CopyMI) const override;
   bool isBranchOffsetInRange(unsigned BranchOpc,
                              int64_t BrOffset) const override;
   MachineBasicBlock *getBranchDestBlock(const MachineInstr &MI) const override;

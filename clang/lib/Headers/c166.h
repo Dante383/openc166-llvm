@@ -92,14 +92,10 @@ _mulu32(unsigned int __x, unsigned int __y) {
                              (unsigned int)(y)))
 
 /* Bits of a bit-addressable word, with the bit instructions (atomic). */
+/* A plain C bit test, so that a branch on it becomes JB/JNB on the bit in
+   memory (JNB 0FD7AH.2) and a constant word gives no inline assembly. */
 #define _getbit(operand, bitoffset)                                            \
-  ({                                                                           \
-    unsigned int __r;                                                          \
-    __asm__ volatile("MOV %0, #0\n\tBMOV %0.0, %1.%2"                          \
-                     : "=&r"(__r)                                              \
-                     : "i"(&(operand)), "i"(bitoffset));                       \
-    (_Bool) __r;                                                               \
-  })
+  ((_Bool)(((operand) >> (bitoffset)) & 1))
 
 #define _putbit(value, operand, bitoffset)                                     \
   do {                                                                         \
