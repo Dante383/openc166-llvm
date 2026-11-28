@@ -13,7 +13,7 @@ is [README.md](../README.md).
 ## Download
 
 [Releases](https://github.com/Dante383/openc166-llvm/releases) have
-packages for Linux (x86-64, arm64), Windows (x86-64) and macOS (arm64)
+packages for Linux (x86-64, arm64), Windows (x86-64) and macOS (arm64, 11 and later)
 with `clang`, `openc166` and the C runtime. Unpack one, put its `bin/` on
 `PATH`, and:
 

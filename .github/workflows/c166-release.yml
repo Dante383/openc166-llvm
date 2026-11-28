@@ -37,7 +37,7 @@ jobs:
           - { os: ubuntu-22.04, platform: linux-x86_64 }
           - { os: ubuntu-22.04-arm, platform: linux-arm64 }
           - { os: windows-2022, platform: windows-x86_64 }
-          - { os: macos-14, platform: macos-arm64 }
+          - { os: macos-15, platform: macos-arm64 }
     defaults:
       run:
         shell: bash
@@ -74,6 +74,13 @@ jobs:
       - name: Tools (macOS)
         if: runner.os == 'macOS'
         run: brew install ninja
+      # Compiled objects kept between runs (not on Windows: MSVC).
+      - name: ccache
+        if: runner.os != 'Windows'
+        uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: ${{ matrix.platform }}
+          max-size: 2G
       - name: MSVC (Windows)
         if: runner.os == 'Windows'
         uses: ilammy/msvc-dev-cmd@v1
@@ -84,8 +91,8 @@ jobs:
         run: |
           extra=()
           case "$RUNNER_OS" in
-            Linux) extra+=(-DLLVM_STATIC_LINK_CXX_STDLIB=ON) ;;
-            macOS) extra+=(-DCMAKE_OSX_DEPLOYMENT_TARGET=11.0) ;;
+            Linux) extra+=(-DLLVM_STATIC_LINK_CXX_STDLIB=ON -DLLVM_CCACHE_BUILD=ON) ;;
+            macOS) extra+=(-DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DLLVM_CCACHE_BUILD=ON) ;;
             Windows) extra+=(-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
                              -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl) ;;
           esac
@@ -113,7 +120,9 @@ jobs:
 
       - name: Test
         run: |
-          python build/bin/llvm-lit -sv \
+          lit=build/bin/llvm-lit
+          [ -f "$lit" ] || lit=$lit.py  # Windows
+          python "$lit" -sv \
             llvm-project/llvm/test/CodeGen/C166 \
             llvm-project/clang/test/CodeGen/C166 \
             llvm-project/clang/test/Driver/c166-char.c \
