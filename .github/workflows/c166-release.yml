@@ -116,7 +116,7 @@ jobs:
             "${extra[@]}"
 
       - name: Build
-        run: ninja -C build clang FileCheck not count llc
+        run: ninja -C build clang FileCheck not count llc llvm-config
 
       - name: Test
         run: |
