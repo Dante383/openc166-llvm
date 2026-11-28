@@ -9,6 +9,7 @@
 #include "C166FrameLowering.h"
 #include "C166.h"
 #include "C166Globals.h"
+#include "C166RegisterInfo.h"
 #include "llvm/CodeGen/MachineFrameInfo.h"
 #include "llvm/CodeGen/MachineFunction.h"
 #include "llvm/CodeGen/MachineInstrBuilder.h"
@@ -35,12 +36,40 @@ static bool usesMDUnit(const MachineFunction &MF) {
   return false;
 }
 
+/// _using(bank): whether the frame switches banks. Like TASKING, not when
+/// the function uses no register at all.
+static bool switchesBank(const MachineFunction &MF) {
+  if (!C166::interruptNumber(MF.getFunction()) ||
+      !C166::usingBank(MF.getFunction()))
+    return false;
+  if (localBytes(MF))
+    return true;
+  const TargetRegisterInfo *TRI = MF.getSubtarget().getRegisterInfo();
+  for (const MachineBasicBlock &MBB : MF)
+    for (const MachineInstr &MI : MBB) {
+      if (MI.getOpcode() == C166::BANKIN || MI.getOpcode() == C166::BANKOUT)
+        continue;
+      if (MI.isCall() || MI.isInlineAsm())
+        return true;
+      for (const MachineOperand &MO : MI.operands())
+        if (MO.isReg() && MO.getReg().isPhysical())
+          for (MCPhysReg R : TRI->superregs_inclusive(MO.getReg()))
+            if (C166::GPRRegClass.contains(R))
+              return true;
+    }
+  return false;
+}
+
 void C166FrameLowering::emitPrologue(MachineFunction &MF,
                                      MachineBasicBlock &MBB) const {
   const TargetInstrInfo &TII = *MF.getSubtarget().getInstrInfo();
   DebugLoc DL;
   if (C166::interruptNumber(MF.getFunction()) && usesMDUnit(MF))
     BuildMI(MBB, MBB.begin(), DL, TII.get(C166::SAVEMD))
+        .setMIFlag(MachineInstr::FrameSetup);
+  // The bank first, as TASKING does: SCXT CP, then MDC.
+  if (switchesBank(MF))
+    BuildMI(MBB, MBB.begin(), DL, TII.get(C166::BANKIN))
         .setMIFlag(MachineInstr::FrameSetup);
 
   uint64_t Bytes = localBytes(MF);
@@ -78,6 +107,9 @@ void C166FrameLowering::emitEpilogue(MachineFunction &MF,
     }
     if (usesMDUnit(MF))
       BuildMI(MBB, Term, DL, TII.get(C166::RESTOREMD))
+          .setMIFlag(MachineInstr::FrameDestroy);
+    if (switchesBank(MF))
+      BuildMI(MBB, Term, DL, TII.get(C166::BANKOUT))
           .setMIFlag(MachineInstr::FrameDestroy);
   }
 

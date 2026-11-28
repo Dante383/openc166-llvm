@@ -34,6 +34,7 @@
 #include "llvm/MC/MCStreamer.h"
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/Support/Compiler.h"
+#include <map>
 #include <set>
 #include <vector>
 
@@ -49,6 +50,11 @@ class C166AsmPrinter : public AsmPrinter {
       Externals;
   /// Interrupt functions with a vector: (number, symbol).
   std::vector<std::pair<int, MCSymbol *>> Vectors;
+  /// _using() register banks: name and the highest register used.
+  std::map<std::string, unsigned> Banks;
+  /// The last instruction written changed CP (SCXT CP): the next may not
+  /// use a GPR.
+  bool CPChanged = false;
   /// The source position of the last line marker written.
   const DIFile *MarkerFile = nullptr;
   unsigned MarkerLine = 0;
@@ -301,9 +307,55 @@ C166AsmPrinter::flagsAlreadySet(const MachineInstr *MI) const {
 
 /// The pseudo instructions that stand for a short sequence, kept whole so
 /// that nothing could come between the parts.
+/// Whether MI reads or writes a GPR (or a byte half of one).
+static bool usesGPR(const MachineInstr *MI) {
+  if (MI->isInlineAsm())
+    return true;
+  const TargetRegisterInfo *TRI = MI->getMF()->getSubtarget().getRegisterInfo();
+  for (const MachineOperand &MO : MI->operands()) {
+    if (!MO.isReg() || !MO.getReg().isPhysical())
+      continue;
+    for (MCPhysReg R : TRI->superregs_inclusive(MO.getReg()))
+      if (C166::GPRRegClass.contains(R))
+        return true;
+  }
+  return false;
+}
+
+/// The highest GPR a _using() function needs in its bank: R15 if it calls
+/// anything (the callee may use them all).
+static unsigned highestGPR(const MachineFunction &MF) {
+  const TargetRegisterInfo *TRI = MF.getSubtarget().getRegisterInfo();
+  unsigned Max = 0;
+  for (const MachineBasicBlock &MBB : MF)
+    for (const MachineInstr &MI : MBB) {
+      if (MI.isCall() || MI.isInlineAsm())
+        return 15;
+      for (const MachineOperand &MO : MI.operands()) {
+        if (!MO.isReg() || !MO.getReg().isPhysical())
+          continue;
+        for (MCPhysReg R : TRI->superregs_inclusive(MO.getReg()))
+          if (C166::GPRRegClass.contains(R))
+            Max = std::max<unsigned>(Max, TRI->getEncodingValue(R));
+      }
+    }
+  return Max;
+}
+
 bool C166AsmPrinter::expandPseudo(const MachineInstr *MI) {
   auto Op = [&](unsigned I) { return lowerOperand(MI->getOperand(I)); };
   switch (MI->getOpcode()) {
+  case C166::BANKIN: {
+    std::string Bank = C166::usingBank(MF->getFunction())->str();
+    unsigned &Max = Banks[Bank];
+    Max = std::max(Max, highestGPR(*MF));
+    OutStreamer->emitRawText("\tMOV\tDPP3:" + Bank + ", R0\n\tSCXT\tCP, #DPP3:" +
+                             Bank);
+    return true;
+  }
+  case C166::BANKOUT:
+    OutStreamer->emitRawText("\tPOP\tCP");
+    return true;
   case C166::BRCCrr:
   case C166::BRCCri: {
     // CMP Rn, #0 after an instruction that has just set the flags from Rn
@@ -459,6 +511,11 @@ void C166AsmPrinter::emitInstruction(const MachineInstr *MI) {
   C166_MC::verifyInstructionPredicates(MI->getOpcode(),
                                        getSubtargetInfo().getFeatureBits());
   emitLineMarker(MI);
+  // The instruction after SCXT CP still finds the GPRs through the old CP
+  // (C167 manual, "Context Pointer Updating").
+  if (CPChanged && usesGPR(MI))
+    OutStreamer->emitRawText("\tNOP");
+  CPChanged = MI->getOpcode() == C166::BANKIN;
   if (expandPseudo(MI))
     return;
   MCInst Inst;
@@ -686,6 +743,12 @@ void C166AsmPrinter::emitGlobalAlias(const Module &M, const GlobalAlias &GA) {
 }
 
 void C166AsmPrinter::emitEndOfAsmFile(Module &M) {
+  // _using() banks, as big as the functions here need them (the linker
+  // makes a bank of the same name in several modules as big as the
+  // biggest).
+  for (const auto &[Name, Max] : Banks)
+    OutStreamer->emitRawText(Name + "\tREGDEF\tR0-R" + utostr(Max));
+
   // Interrupt vectors: JMPS to the function at 4 * number.
   for (auto [N, Sym] : Vectors) {
     OutStreamer->switchSection(OutContext.getELFSection(

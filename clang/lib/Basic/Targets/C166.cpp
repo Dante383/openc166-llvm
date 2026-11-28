@@ -65,9 +65,11 @@ void C166TargetInfo::getTargetDefines(const LangOptions &Opts,
   Builder.defineMacro("_interrupt(number)",
                       "__attribute__((section(\".c166.interrupt.\" "
                       "#number), used))");
-  // Interrupt frames push the registers they use (Classic's _using(push));
-  // register bank switching is not implemented, so _using() names nothing.
-  Builder.defineMacro("_using(bank)", "");
+  // _using(bank): the interrupt function switches to a register bank of that
+  // name (the back end reads the annotation). Without it, or with
+  // _using(push), the frame pushes the registers the function uses.
+  Builder.defineMacro("_using(bank)",
+                      "__attribute__((annotate(\"c166.using.\" #bank)))");
   Builder.defineMacro("_inline", "static inline __attribute__((always_inline))");
   Builder.defineMacro("_noinline", "__attribute__((noinline))");
   // Data is near in the tiny and small models. On a function, _near means

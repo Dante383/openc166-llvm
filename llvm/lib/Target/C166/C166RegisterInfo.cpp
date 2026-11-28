@@ -28,7 +28,8 @@ C166RegisterInfo::C166RegisterInfo() : C166GenRegisterInfo(0) {}
 const MCPhysReg *
 C166RegisterInfo::getCalleeSavedRegs(const MachineFunction *MF) const {
   if (MF && C166::interruptNumber(MF->getFunction()))
-    return CSR_C166_Interrupt_SaveList;
+    return C166::usingBank(MF->getFunction()) ? CSR_C166_Bank_SaveList
+                                              : CSR_C166_Interrupt_SaveList;
   return CSR_C166_SaveList;
 }
 

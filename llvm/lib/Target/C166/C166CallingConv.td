@@ -23,3 +23,7 @@ def CSR_C166 : CalleeSavedRegs<(add R6, R7, R8, R9)>;
 // An interrupt function saves every register it uses (R0 is the user stack
 // pointer of the interrupted code, which it shares).
 def CSR_C166_Interrupt : CalleeSavedRegs<(add (sequence "R%u", 1, 15))>;
+
+// An interrupt function with _using(bank) runs in a register bank of its
+// own, so it saves no registers.
+def CSR_C166_Bank : CalleeSavedRegs<(add)>;

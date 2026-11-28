@@ -633,6 +633,16 @@ def RESTOREMD : C166Inst<6, (outs), (ins),
                          "POP\tMDL\n\tPOP\tMDH\n\tPOP\tMDC", []>;
 }
 
+// _using(bank): the interrupt frame switches to the function's register
+// bank, as TASKING does: MOV DPP3:bank, R0 (the new bank inherits the user
+// stack pointer) and SCXT CP, #DPP3:bank, then POP CP before RETI. The
+// asm printer writes them with the bank's name.
+let hasSideEffects = 1 in {
+let Uses = [R0], Defs = [PSW] in
+def BANKIN  : C166Pseudo<(outs), (ins), "", []>;
+def BANKOUT : C166Pseudo<(outs), (ins), "", []>;
+}
+
 //===----------------------------------------------------------------------===//
 // Bits: SFR bits and _atbit() bits, used by their A166 names (IEN, P2.3).
 // They come from _sfrbit/_atbit declarations, which are _Bool variables the

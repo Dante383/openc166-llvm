@@ -15,10 +15,12 @@
 #define LLVM_LIB_TARGET_C166_C166GLOBALS_H
 
 #include "llvm/ADT/StringRef.h"
+#include "llvm/IR/Constants.h"
 #include "llvm/IR/DataLayout.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/GlobalObject.h"
 #include "llvm/IR/GlobalValue.h"
+#include "llvm/IR/GlobalVariable.h"
 #include "llvm/IR/Module.h"
 #include "llvm/Target/TargetMachine.h"
 #include <optional>
@@ -94,6 +96,39 @@ inline std::optional<int> interruptNumber(const Function &F) {
     return -1;
   if (std::optional<uint64_t> N = parseNumber(Sec))
     return static_cast<int>(*N);
+  return std::nullopt;
+}
+
+/// _using(bank): the register bank an interrupt function switches to, from
+/// Clang's annotation. _using(push), like no _using, saves the registers
+/// the function uses instead.
+inline std::optional<StringRef> usingBank(const Function &F) {
+  const GlobalVariable *A =
+      F.getParent()->getNamedGlobal("llvm.global.annotations");
+  if (!A || !A->hasInitializer())
+    return std::nullopt;
+  const auto *List = dyn_cast<ConstantArray>(A->getInitializer());
+  if (!List)
+    return std::nullopt;
+  for (const Use &U : List->operands()) {
+    const auto *Entry = dyn_cast<ConstantStruct>(U.get());
+    if (!Entry || Entry->getOperand(0)->stripPointerCasts() != &F)
+      continue;
+    const auto *Str =
+        dyn_cast<GlobalVariable>(Entry->getOperand(1)->stripPointerCasts());
+    if (!Str || !Str->hasInitializer())
+      continue;
+    const auto *Data = dyn_cast<ConstantDataSequential>(Str->getInitializer());
+    if (!Data || !Data->isCString())
+      continue;
+    StringRef Name = Data->getAsCString();
+    if (!Name.consume_front("c166.using."))
+      continue;
+    Name = Name.trim();
+    if (Name.empty() || Name == "push")
+      return std::nullopt;
+    return Name;
+  }
   return std::nullopt;
 }
 
