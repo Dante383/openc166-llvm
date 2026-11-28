@@ -10,7 +10,9 @@ clang looks for it):
   lib/clang/<major>/include/...
   share/openc166/runtime/...
 
-This script adds the README and licences, compiles and links a few C
+This script adds bin/clang.cfg, which makes C166 clang's default target
+(clang reads it from its own directory; --target still overrides it), the
+README and licences, compiles and links a few C
 programs with the prefix's own clang to check it, and writes
 <name>.tar.xz (or <name>.zip on Windows) with the prefix as <name>/.
 """
@@ -62,6 +64,10 @@ def exe(prefix: Path, name: str) -> Path:
     return prefix / "bin" / (name + suffix)
 
 
+def configure(prefix: Path) -> None:
+    (prefix / "bin" / "clang.cfg").write_text("--target=c166\n")
+
+
 def check(prefix: Path) -> None:
     clang = exe(prefix, "clang")
     for tool in (clang, exe(prefix, "openc166")):
@@ -80,7 +86,8 @@ def check(prefix: Path) -> None:
         subprocess.run([str(clang), "--version"], check=True, env=env)
         for model, extra in MODELS.items():
             out = Path(tmp) / f"{model}.hex"
-            cmd = [str(clang), "--target=c166", f"-mabi={model}", "-Os",
+            # No --target: clang.cfg has it.
+            cmd = [str(clang), f"-mabi={model}", "-Os",
                    str(src), "-o", str(out), *extra]
             print("+", " ".join(cmd), flush=True)
             subprocess.run(cmd, check=True, env=env, cwd=tmp)
@@ -123,6 +130,7 @@ def main() -> None:
     p.add_argument("--openc166-license", type=Path)
     args = p.parse_args()
     prefix = args.prefix.resolve()
+    configure(prefix)
     check(prefix)
     if args.name:
         if not args.openc166_license:

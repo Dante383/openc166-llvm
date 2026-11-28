@@ -7,6 +7,8 @@ its output. It compiles C99 with the TASKING C166 Classic extensions and
 calling convention.
 
 - `bin/clang`: the compiler (only the C166 target).
+- `bin/clang.cfg`: makes C166 the default target (`--target=` still
+  picks another).
 - `bin/openc166`: the assembler and linker that `clang` runs to link.
 - `share/openc166/runtime`: startup code, runtime helpers and the C library
   for each memory model, found by `clang` by itself.
