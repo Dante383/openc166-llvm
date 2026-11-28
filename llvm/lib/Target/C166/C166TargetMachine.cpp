@@ -64,6 +64,8 @@ bool C166TargetMachine::addPassesToEmitFile(
 
 namespace {
 
+/// IR changes for far data (the medium and large models).
+///
 /// With far data, Clang makes the address of a local va_list far, and
 /// va_start, va_arg and va_end take it in that form; InferAddressSpaces
 /// does not look into them. Give them the near local itself. va_arg itself
@@ -74,7 +76,7 @@ class C166NearVAList : public FunctionPass {
 public:
   static char ID;
   C166NearVAList() : FunctionPass(ID) {}
-  StringRef getPassName() const override { return "C166 near va_list"; }
+  StringRef getPassName() const override { return "C166 far data fixups"; }
 
   bool runOnFunction(Function &F) override {
     bool Changed = false;
@@ -105,6 +107,11 @@ public:
         continue;
       }
       auto *II = dyn_cast<IntrinsicInst>(&I);
+      if (II && (II->getIntrinsicID() == Intrinsic::modf ||
+                 II->getIntrinsicID() == Intrinsic::frexp)) {
+        Changed |= callForTwoResults(II);
+        continue;
+      }
       if (!II || (II->getIntrinsicID() != Intrinsic::vastart &&
                   II->getIntrinsicID() != Intrinsic::vaend &&
                   II->getIntrinsicID() != Intrinsic::vacopy))
@@ -122,6 +129,36 @@ public:
       Changed = true;
     }
     return Changed;
+  }
+
+  /// llvm.modf and llvm.frexp as calls to modf/modff and frexp/frexpf with
+  /// a far pointer to a local for the second result. The SelectionDAG would
+  /// make the call with a near pointer where a far one is expected.
+  static bool callForTwoResults(IntrinsicInst *II) {
+    Type *FT = II->getArgOperand(0)->getType();
+    if (!FT->isFloatTy() && !FT->isDoubleTy())
+      return false;
+    bool Modf = II->getIntrinsicID() == Intrinsic::modf;
+    auto *ST = cast<StructType>(II->getType());
+    Type *SecondTy = ST->getElementType(1);
+    std::string Name = Modf ? "modf" : "frexp";
+    if (FT->isFloatTy())
+      Name += "f";
+    Module &M = *II->getModule();
+    const DataLayout &DL = M.getDataLayout();
+    IRBuilder<> Entry(&*II->getFunction()->getEntryBlock().getFirstInsertionPt());
+    AllocaInst *Slot = Entry.CreateAlloca(SecondTy, DL.getAllocaAddrSpace());
+    IRBuilder<> B(II);
+    Value *Far = B.CreateAddrSpaceCast(Slot, B.getPtrTy(0));
+    FunctionCallee Fn = M.getOrInsertFunction(
+        Name, FunctionType::get(FT, {FT, B.getPtrTy(0)}, false));
+    Value *First = B.CreateCall(Fn, {II->getArgOperand(0), Far});
+    Value *Second = B.CreateLoad(SecondTy, Slot);
+    Value *R = B.CreateInsertValue(PoisonValue::get(ST), First, 0);
+    R = B.CreateInsertValue(R, Second, 1);
+    II->replaceAllUsesWith(R);
+    II->eraseFromParent();
+    return true;
   }
 };
 char C166NearVAList::ID = 0;

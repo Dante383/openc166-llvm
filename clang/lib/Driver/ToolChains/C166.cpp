@@ -31,23 +31,6 @@ C166ToolChain::C166ToolChain(const Driver &D, const llvm::Triple &Triple,
   getProgramPaths().push_back(std::string(D.Dir));
 }
 
-void C166ToolChain::AddClangSystemIncludeArgs(const ArgList &DriverArgs,
-                                              ArgStringList &CC1Args) const {
-  if (DriverArgs.hasArg(options::OPT_nostdinc))
-    return;
-  // Clang's own headers (stdint.h, stddef.h, stdbool.h, ...). There is no
-  // C library yet.
-  if (!DriverArgs.hasArg(options::OPT_nobuiltininc)) {
-    SmallString<128> Dir(getDriver().ResourceDir);
-    llvm::sys::path::append(Dir, "include");
-    addSystemInclude(DriverArgs, CC1Args, Dir);
-  }
-}
-
-Tool *C166ToolChain::buildLinker() const {
-  return new tools::c166::Linker(*this);
-}
-
 /// openc166's C runtime: cstart.a66 and lib/*.a66. OPENC166_RUNTIME names
 /// it; otherwise it is looked for where openc166 installs it
 /// (<prefix>/share/openc166/runtime next to <prefix>/bin/openc166) and in
@@ -67,6 +50,31 @@ static std::string findRuntime(StringRef OpenC166) {
       return std::string(Dir);
   }
   return "";
+}
+
+void C166ToolChain::AddClangSystemIncludeArgs(const ArgList &DriverArgs,
+                                              ArgStringList &CC1Args) const {
+  if (DriverArgs.hasArg(options::OPT_nostdinc))
+    return;
+  // Clang's own headers (stdint.h, stddef.h, stdbool.h, limits.h, ...).
+  if (!DriverArgs.hasArg(options::OPT_nobuiltininc)) {
+    SmallString<128> Dir(getDriver().ResourceDir);
+    llvm::sys::path::append(Dir, "include");
+    addSystemInclude(DriverArgs, CC1Args, Dir);
+  }
+  // The C library's (stdio.h, string.h, ...), in openc166's runtime.
+  if (DriverArgs.hasArg(options::OPT_nostdlibinc))
+    return;
+  std::string Runtime = findRuntime(GetProgramPath("openc166"));
+  if (!Runtime.empty()) {
+    SmallString<256> Dir(Runtime);
+    llvm::sys::path::append(Dir, "include");
+    addSystemInclude(DriverArgs, CC1Args, Dir);
+  }
+}
+
+Tool *C166ToolChain::buildLinker() const {
+  return new tools::c166::Linker(*this);
 }
 
 void c166::Linker::ConstructJob(Compilation &C, const JobAction &JA,

@@ -102,7 +102,7 @@ LIBC_INLINE double hypot(double x, double y) {
   //  Hence, we can return:
   //    |a| + |b| = |x| + |y|
   //  to perform correct rounding to all rounding modes.
-  if (LIBC_UNLIKELY(a_e - b_e >= (54U << (32 - 11)))) {
+  if (LIBC_UNLIKELY(a_e - b_e >= (uint32_t(54) << (32 - 11)))) {
     double x_abs = FPBits(x_u & FPBits::EXP_SIG_MASK).get_val();
     double y_abs = FPBits(y_u & FPBits::EXP_SIG_MASK).get_val();
     return x_abs + y_abs;

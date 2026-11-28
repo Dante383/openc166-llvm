@@ -1565,8 +1565,8 @@ void MCAsmStreamer::emitFill(const MCExpr &NumBytes, uint64_t FillValue,
   if (IsAbsolute && IntNumBytes == 0)
     return;
 
-  if (IsAbsolute && FillValue == 0 &&
-      MAI->printZeroFill(OS, getCurrentSectionOnly(), IntNumBytes)) {
+  if (IsAbsolute &&
+      MAI->printFill(OS, getCurrentSectionOnly(), IntNumBytes, FillValue)) {
     EmitEOL();
     return;
   }

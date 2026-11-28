@@ -65,6 +65,7 @@ public:
   void emitInstruction(const MachineInstr *MI) override;
   void emitFunctionBodyEnd() override;
   void emitGlobalVariable(const GlobalVariable *GV) override;
+  void emitLinkage(const GlobalValue *GV, MCSymbol *GVSym) const override;
   void emitFixedVariable(const GlobalVariable *GV);
   void emitFarVariable(const GlobalVariable *GV);
   void emitGlobalAlias(const Module &M, const GlobalAlias &GA) override;
@@ -542,6 +543,25 @@ void C166AsmPrinter::emitGlobalVariable(const GlobalVariable *GV) {
       OutContext.getELFSection(".c166.data_init", ELF::SHT_PROGBITS, 0));
   emitAlignment(Alignment, GV);
   emitGlobalConstant(DL, GV->getInitializer());
+}
+
+/// A166 has no weak symbols. An ODR definition (a C++ inline function or
+/// template that was not inlined) is the same everywhere, so each module
+/// keeps its own copy, local; a weak one (__attribute__((weak)), common)
+/// becomes an ordinary PUBLIC one.
+void C166AsmPrinter::emitLinkage(const GlobalValue *GV, MCSymbol *GVSym) const {
+  switch (GV->getLinkage()) {
+  case GlobalValue::LinkOnceODRLinkage:
+  case GlobalValue::WeakODRLinkage:
+    return;
+  case GlobalValue::LinkOnceAnyLinkage:
+  case GlobalValue::WeakAnyLinkage:
+  case GlobalValue::CommonLinkage:
+    OutStreamer->emitSymbolAttribute(GVSym, MCSA_Global);
+    return;
+  default:
+    AsmPrinter::emitLinkage(GV, GVSym);
+  }
 }
 
 /// _huge (address space 2) and _far (1) variables. As for near ones,

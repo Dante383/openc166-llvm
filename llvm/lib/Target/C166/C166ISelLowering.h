@@ -96,6 +96,13 @@ private:
                       SelectionDAG &DAG) const override;
 };
 
+namespace C166 {
+/// A near pointer as a far one (segment offset, segment): the page of the
+/// DPP that maps it, and its low 14 bits.
+std::pair<SDValue, SDValue> nearToFar(SDValue P, SelectionDAG &DAG,
+                                      const SDLoc &DL);
+} // namespace C166
+
 } // namespace llvm
 
 #endif // LLVM_LIB_TARGET_C166_C166ISELLOWERING_H

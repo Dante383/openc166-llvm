@@ -159,7 +159,7 @@ LIBC_INLINE float logf(float x) {
   int index = mant >> 16;
   // Add unbiased exponent. Add an extra 1 if the 7 leading fractional bits are
   // all 1's.
-  m += static_cast<int>((x_u + (1 << 16)) >> 23);
+  m += static_cast<int>((x_u + (uint32_t(1) << 16)) >> 23);
 
   // Set bits to 1.m
   xbits.set_biased_exponent(0x7F);

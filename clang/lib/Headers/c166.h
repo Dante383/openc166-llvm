@@ -29,6 +29,12 @@
 /* Single instructions. */
 #define _nop() __asm__ volatile("NOP")
 #define _srvwdt() __asm__ volatile("SRVWDT")
+
+/* openc166: n more bytes of user stack (R0) on top of the 512 that the
+   startup code has, at file scope: _ustack(1536);. Each use adds. */
+#define _ustack(n)                                                             \
+  static char __attribute__((section(".c166.ustack"), used))                   \
+  __c166_ustack_##n[n]
 #define _diswdt() __asm__ volatile("DISWDT")
 #define _einit() __asm__ volatile("EINIT")
 #define _idle() __asm__ volatile("IDLE")

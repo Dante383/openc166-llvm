@@ -42,6 +42,10 @@ C166MCAsmInfo::C166MCAsmInfo(const Triple &TT, const MCTargetOptions &Options)
   Data32bitsDirective = nullptr;
   Data64bitsDirective = nullptr;
   ZeroDirective = "\tDSB\t";
+  // No symbol visibility in A166.
+  HiddenVisibilityAttr = MCSA_Invalid;
+  HiddenDeclarationVisibilityAttr = MCSA_Invalid;
+  ProtectedVisibilityAttr = MCSA_Invalid;
   AsciiDirective = nullptr;
   AscizDirective = nullptr;
 
@@ -51,18 +55,18 @@ C166MCAsmInfo::C166MCAsmInfo(const Triple &TT, const MCTargetOptions &Options)
   ExceptionsType = ExceptionHandling::None;
 }
 
-/// DSB only reserves space: in ROM, zeros (in an initial value or a
-/// constant) must be bytes.
-bool C166MCAsmInfo::printZeroFill(raw_ostream &OS, const MCSection *Section,
-                                  uint64_t NumBytes) const {
-  if (!Section || !C166::isRomSection(*Section))
+/// DSB only reserves space: in ROM, and for any value but 0, the bytes
+/// (of an initial value or a constant) must be written out.
+bool C166MCAsmInfo::printFill(raw_ostream &OS, const MCSection *Section,
+                              uint64_t NumBytes, uint8_t Value) const {
+  if (Value == 0 && (!Section || !C166::isRomSection(*Section)))
     return false;
   for (uint64_t I = 0; I < NumBytes; I += 16) {
     if (I)
       OS << '\n';
-    OS << "\tDB\t0";
+    OS << "\tDB\t" << unsigned(Value);
     for (uint64_t J = I + 1; J < std::min(I + 16, NumBytes); ++J)
-      OS << ",0";
+      OS << ',' << unsigned(Value);
   }
   return true;
 }

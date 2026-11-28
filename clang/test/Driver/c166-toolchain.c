@@ -16,6 +16,11 @@
 // CHECK-SAME: "-emit-obj"
 // CHECK-SAME: "-internal-isystem" "{{.*}}include"
 
+// The C library's headers are in the runtime.
+// RUN: env OPENC166_RUNTIME=/rt %clang --target=c166 -### -c %s 2>&1 \
+// RUN:   | FileCheck --check-prefix=INC %s
+// INC: "-internal-isystem" "{{.*}}include" "-internal-isystem" "/rt{{/|\\\\}}include"
+
 // RT: openc166" "/rt{{/|\\\\}}cstart.a66" "{{.*}}.o" "--lib" "/rt{{/|\\\\}}lib" "-o" "out.hex"
 // NOSTART: openc166" "{{.*}}.o" "--lib" "/rt{{/|\\\\}}lib" "-o" "out.hex"
 // NOSTD: openc166" "{{.*}}.o" "-o" "out.hex"

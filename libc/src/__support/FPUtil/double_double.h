@@ -95,7 +95,7 @@ template <typename T = double, size_t N = DefaultSplit<T>::VALUE>
 LIBC_INLINE constexpr NumberPair<T> split(T a) {
   NumberPair<T> r{0.0, 0.0};
   // CN = 2^N.
-  constexpr T CN = static_cast<T>(1 << N);
+  constexpr T CN = static_cast<T>(static_cast<uint64_t>(1) << N);
   constexpr T C = CN + T(1);
   T t1 = C * a;
   T t2 = a - t1;

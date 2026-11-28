@@ -117,6 +117,9 @@ static KeilSection classify(const MCSection *Section,
     if (ELFName == F.ELF)
       return {F.PerModule ? Module + F.Name : std::string(F.Name),
               F.Attributes};
+  // More user stack (_ustack in c166.h): added to the startup code's.
+  if (ELFName == ".c166.ustack")
+    return {"C166_USTACK", "DATA WORD PUBLIC 'CNEAR'"};
   if (ELFName == ".c166.bitword")
     return {"C166_BITWORD", "DATA BITADDRESSABLE PUBLIC 'CBITWORDS'"};
   if (ELFName.starts_with(".rodata"))

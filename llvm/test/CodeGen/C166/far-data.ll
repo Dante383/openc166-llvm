@@ -14,6 +14,7 @@ target datalayout = "e-m:o-P4-A4-p:32:16-p1:32:16-p2:32:16-p3:32:16-p4:16:16-i32
 @g = global i16 5, align 2
 @sys = addrspace(4) global i16 0, align 2
 @rom = constant { i16, [6 x i8] } { i16 1, [6 x i8] zeroinitializer }, align 2
+@spaces = constant [8 x i8] c"        ", align 1
 
 declare void @use(ptr) addrspace(4)
 
@@ -71,3 +72,6 @@ define i16 @local() addrspace(4) {
 ; CHECK: _rom:
 ; CHECK-NEXT: DW 1
 ; CHECK-NEXT: DB 0,0,0,0,0,0
+; ... and so is a run of any other byte.
+; CHECK: _spaces:
+; CHECK-NEXT: DB 32,32,32,32,32,32,32,32

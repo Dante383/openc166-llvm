@@ -516,11 +516,11 @@ public:
     return false;
   }
 
-  /// Print NumBytes zero bytes in Section, for assemblers whose zero
+  /// Print NumBytes bytes of Value in Section, for assemblers whose fill
   /// directive (ZeroDirective) only reserves space in some sections. Return
   /// false to use ZeroDirective.
-  virtual bool printZeroFill(raw_ostream &OS, const MCSection *Section,
-                             uint64_t NumBytes) const {
+  virtual bool printFill(raw_ostream &OS, const MCSection *Section,
+                         uint64_t NumBytes, uint8_t Value) const {
     return false;
   }
 

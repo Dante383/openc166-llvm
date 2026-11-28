@@ -36,8 +36,8 @@ public:
                       unsigned Size) const override;
   void printOperandOf(raw_ostream &OS, const MCExpr &E) const;
 
-  bool printZeroFill(raw_ostream &OS, const MCSection *Section,
-                     uint64_t NumBytes) const override;
+  bool printFill(raw_ostream &OS, const MCSection *Section, uint64_t NumBytes,
+                 uint8_t Value) const override;
   bool printAlignmentDirective(raw_ostream &OS, Align Alignment,
                                std::optional<int64_t> Value,
                                unsigned ValueSize,
