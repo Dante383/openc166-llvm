@@ -65,6 +65,12 @@ def exe(prefix: Path, name: str) -> Path:
 
 
 def configure(prefix: Path) -> None:
+    # clang's other driver names: C166 is C only, and on Windows each is a
+    # full copy of clang.exe.
+    for name in ("clang++", "clang-cl", "clang-cpp"):
+        path = exe(prefix, name)
+        if path.is_symlink() or path.exists():
+            path.unlink()
     (prefix / "bin" / "clang.cfg").write_text("--target=c166\n")
 
 
