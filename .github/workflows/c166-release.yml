@@ -1,0 +1,177 @@
+# openc166-llvm release packages: clang with only the C166 target, openc166
+# and its C runtime, for each platform (llvm/utils/c166/package.py).
+#
+# Run by hand (Actions > C166 release > Run workflow) to build and check
+# the packages, which are kept as workflow artifacts. Pushing a tag v<x.y.z>
+# also publishes them as the GitHub release v<x.y.z>.
+
+name: C166 release
+
+on:
+  push:
+    tags: ["v[0-9]*"]
+  workflow_dispatch:
+    inputs:
+      openc166:
+        description: openc166 tag or branch to bundle
+        default: v0.6.0
+
+permissions:
+  contents: read
+
+env:
+  # openc166 for tag pushes; change it with the release that needs another.
+  OPENC166_REF: ${{ inputs.openc166 || 'v0.6.0' }}
+
+jobs:
+  package:
+    name: ${{ matrix.platform }}
+    if: github.repository == 'Dante383/openc166-llvm'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # 22.04: the Linux binaries run on glibc 2.35 and later.
+          - { os: ubuntu-22.04, platform: linux-x86_64 }
+          - { os: ubuntu-22.04-arm, platform: linux-arm64 }
+          - { os: windows-2022, platform: windows-x86_64 }
+          - { os: macos-14, platform: macos-arm64 }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: llvm-project
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: Dante383/openc166
+          ref: ${{ env.OPENC166_REF }}
+          path: openc166
+          persist-credentials: false
+
+      - name: Version
+        id: version
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+        run: |
+          if [ "$REF_TYPE" = tag ]; then version=${REF_NAME#v}
+          else version=0.0.0-${SHA:0:9}; fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "name=openc166-llvm-$version-${{ matrix.platform }}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.x"
+      - name: Tools (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - name: Tools (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ninja
+      - name: MSVC (Windows)
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Configure
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          extra=()
+          case "$RUNNER_OS" in
+            Linux) extra+=(-DLLVM_STATIC_LINK_CXX_STDLIB=ON) ;;
+            macOS) extra+=(-DCMAKE_OSX_DEPLOYMENT_TARGET=11.0) ;;
+            Windows) extra+=(-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+                             -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl) ;;
+          esac
+          cmake -S llvm-project/llvm -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$PWD/prefix" \
+            -DLLVM_ENABLE_PROJECTS=clang \
+            -DLLVM_TARGETS_TO_BUILD= \
+            -DLLVM_EXPERIMENTAL_TARGETS_TO_BUILD=C166 \
+            -DLLVM_DEFAULT_TARGET_TRIPLE=c166 \
+            -DLLVM_ENABLE_ASSERTIONS=OFF \
+            -DLLVM_ENABLE_ZLIB=OFF -DLLVM_ENABLE_ZSTD=OFF \
+            -DLLVM_ENABLE_LIBXML2=OFF -DLLVM_ENABLE_LIBEDIT=OFF \
+            -DLLVM_ENABLE_LIBPFM=OFF \
+            -DLLVM_INCLUDE_BENCHMARKS=OFF -DLLVM_INCLUDE_EXAMPLES=OFF \
+            -DLLVM_INCLUDE_DOCS=OFF \
+            -DCLANG_ENABLE_STATIC_ANALYZER=OFF \
+            -DCLANG_VENDOR="openc166-llvm $VERSION" \
+            -DCLANG_REPOSITORY_STRING=https://github.com/Dante383/openc166-llvm \
+            -DLLVM_DISTRIBUTION_COMPONENTS="clang;clang-resource-headers" \
+            "${extra[@]}"
+
+      - name: Build
+        run: ninja -C build clang FileCheck not count llc
+
+      - name: Test
+        run: |
+          python build/bin/llvm-lit -sv \
+            llvm-project/llvm/test/CodeGen/C166 \
+            llvm-project/clang/test/CodeGen/C166 \
+            llvm-project/clang/test/Driver/c166-char.c \
+            llvm-project/clang/test/Driver/c166-toolchain.c \
+            llvm-project/clang/test/Driver/c166-double.c \
+            llvm-project/clang/test/Preprocessor/c166-tasking-keywords.c
+
+      - name: Install
+        run: |
+          ninja -C build install-distribution-stripped
+          cmake -S openc166 -B openc166/build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DOPENC166_BUILD_TESTS=OFF \
+            -DOPENC166_BUILD_SHARED=OFF \
+            $([ "$RUNNER_OS" = Linux ] && echo -DCMAKE_EXE_LINKER_FLAGS=-static-libstdc++) \
+            $([ "$RUNNER_OS" = macOS ] && echo -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0) \
+            $([ "$RUNNER_OS" = Windows ] && echo -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded)
+          ninja -C openc166/build
+          cmake --install openc166/build --prefix prefix --strip
+
+      - name: Check and package
+        env:
+          NAME: ${{ steps.version.outputs.name }}
+        run: |
+          python llvm-project/llvm/utils/c166/package.py prefix \
+            --name "$NAME" --out dist \
+            --openc166-license openc166/LICENSE
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.version.outputs.name }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    name: GitHub release
+    needs: package
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          ls -l dist
+          cat > notes.md <<EOF
+          Clang with the C166 back end (LLVM 23.1.6 and the \`c166\` branch at
+          ${GITHUB_SHA:0:9}), with openc166 $OPENC166_REF and its C runtime.
+          Unpack, put \`bin/\` on \`PATH\`, and see the README inside, or
+          openc166's [C compiler guide](https://github.com/Dante383/openc166/blob/main/docs/c-compiler.md).
+          This \`clang\` targets C166 by default.
+          EOF
+          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "openc166-llvm ${TAG#v}" \
+            --notes-file notes.md
