@@ -27,3 +27,8 @@
 // Other memory models: their own library, and their own startup code where
 // they have one (large has none: small's).
 // LARGE: openc166" "/rt{{/|\\\\}}cstart.a66" "{{.*}}.o" "--lib" "/rt{{/|\\\\}}large{{/|\\\\}}lib" "-o" "out.hex"
+
+// -mdpp= gives openc166 the pages the DPPs hold, for near data.
+// RUN: %clang --target=c166 -nostdlib -mdpp=24h,28h,25h -### %s -o out.hex 2>&1 \
+// RUN:   | FileCheck --check-prefix=DPP %s
+// DPP: openc166" "{{.*}}.o" "--dpp" "DPP0=24h,DPP1=28h,DPP2=25h" "-o" "out.hex"

@@ -5404,6 +5404,10 @@ def mfancy_math_387 : Flag<["-"], "mfancy-math-387">, Group<clang_ignored_m_Grou
 def mlong_calls : Flag<["-"], "mlong-calls">, Group<m_Group>,
   HelpText<"Generate branches with extended addressability, usually via indirect jumps.">;
 } // let Flags = [TargetSpecific]
+def mdpp_EQ : CommaJoined<["-"], "mdpp=">, Group<m_Group>,
+  MetaVarName<"<page0>,<page1>,<page2>[,<page3>]">,
+  HelpText<"C166: the data pages DPP0 to DPP3 hold when the program runs, so "
+           "that openc166 reaches near data through them (--dpp)">;
 def mdouble_EQ : Joined<["-"], "mdouble=">, Group<m_Group>,
   MetaVarName<"<n">, Values<"32,64">, Visibility<[ClangOption, CC1Option]>,
   HelpText<"Force double to be <n> bits">,

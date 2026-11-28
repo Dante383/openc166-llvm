@@ -119,6 +119,16 @@ void c166::Linker::ConstructJob(Compilation &C, const JobAction &JA,
   for (const InputInfo &II : Inputs)
     if (II.isFilename())
       CmdArgs.push_back(II.getFilename());
+  // -mdpp=24h,28h,25h: what DPP0.. hold, for near data (openc166 --dpp).
+  if (const Arg *A = Args.getLastArg(options::OPT_mdpp_EQ)) {
+    std::string Dpps;
+    for (unsigned I = 0, N = A->getNumValues(); I != N && I != 4; ++I)
+      Dpps += (I ? ",DPP" : "DPP") + std::to_string(I) + "=" + A->getValue(I);
+    if (A->getNumValues() > 4)
+      D.Diag(diag::err_drv_invalid_value) << A->getAsString(Args) << "-mdpp=";
+    CmdArgs.push_back("--dpp");
+    CmdArgs.push_back(Args.MakeArgString(Dpps));
+  }
   // -Wl,... and -Xlinker pass openc166 options (--class, --section, ...).
   Args.AddAllArgValues(CmdArgs, options::OPT_Wl_COMMA, options::OPT_Xlinker);
   if (DefaultLibs && !Runtime.empty()) {

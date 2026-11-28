@@ -85,6 +85,7 @@ public:
 private:
   MCSymbol *symbolFor(const GlobalValue *GV);
   MCOperand lowerOperand(const MachineOperand &MO);
+  bool isNearData(const GlobalValue *GV) const;
   // Lowering the operands of a bit instruction (BSET, JB, ...).
   bool BitOperand = false;
   MCOperand lowerSymbol(const MCSymbol *Sym, int64_t Offset);
@@ -220,14 +221,12 @@ MCOperand C166AsmPrinter::lowerOperand(const MachineOperand &MO) {
     return lowerSymbol(MO.getMBB()->getSymbol(), 0);
   case MachineOperand::MO_GlobalAddress: {
     MCOperand Op = lowerSymbol(symbolFor(MO.getGlobal()), MO.getOffset());
-    // Segmented: near data by its address in the first 64 KB.
+    // Segmented: near data by its near address, through the DPP that holds
+    // its page (NOF).
     const GlobalValue *GV = MO.getGlobal();
-    if (MO.getTargetFlags() == C166::MO_NONE && !BitOperand &&
-        C166::segmentedModel(*GV->getParent()) && !isa<Function>(GV) &&
-        !C166::isFarAS(GV->getDataLayout(), GV->getAddressSpace()) &&
-        !C166::isSFR(GV) && !C166::isBit(GV))
+    if (MO.getTargetFlags() == C166::MO_NONE && !BitOperand && isNearData(GV))
       return MCOperand::createExpr(
-          MCSpecifierExpr::create(Op.getExpr(), C166MCExpr::SOF, OutContext));
+          MCSpecifierExpr::create(Op.getExpr(), C166MCExpr::NOF, OutContext));
     static const C166MCExpr::Specifier Spec[] = {
         C166MCExpr::NONE, C166MCExpr::SOF, C166MCExpr::SEG, C166MCExpr::POF,
         C166MCExpr::PAG};
@@ -757,7 +756,29 @@ const MCExpr *C166AsmPrinter::lowerConstant(const Constant *CV,
       return MCSpecifierExpr::create(E, C166MCExpr::FAR, OutContext);
     }
   }
+  // A near pointer to near data: its near address (DW NOF x).
+  if (CV->getType()->isPointerTy()) {
+    const DataLayout &DL = getDataLayout();
+    APInt Off(DL.getIndexTypeSizeInBits(CV->getType()), 0);
+    const Value *Base = CV->stripAndAccumulateConstantOffsets(DL, Off, true);
+    if (const auto *GV = dyn_cast<GlobalValue>(Base); GV && isNearData(GV)) {
+      const MCExpr *E = MCSymbolRefExpr::create(symbolFor(GV), OutContext);
+      if (!Off.isZero())
+        E = MCBinaryExpr::createAdd(
+            E, MCConstantExpr::create(Off.getSExtValue(), OutContext),
+            OutContext);
+      return MCSpecifierExpr::create(E, C166MCExpr::NOF, OutContext);
+    }
+  }
   return AsmPrinter::lowerConstant(CV, BaseCV, Offset);
+}
+
+/// Near data in a segmented model, which code reaches through a DPP: not a
+/// function, a far object, an SFR or a bit.
+bool C166AsmPrinter::isNearData(const GlobalValue *GV) const {
+  return C166::segmentedModel(*GV->getParent()) && !isa<Function>(GV) &&
+         !C166::isFarAS(GV->getDataLayout(), GV->getAddressSpace()) &&
+         !C166::isSFR(GV) && !C166::isBit(GV);
 }
 
 /// An alias is "name EQU target" in A166 (LLVM writes "name = target").

@@ -45,8 +45,9 @@ void C166TargetAsmStreamer::start(raw_ostream &Out) {
   if (Segmented)
     Out << "$SEGMENTED\n";
   Out << "$INCLUDE(REG167.INC)\n";
-  // Segmented: SFR names go through DPP3; near data is written with SOF
-  // (its address in the first 64 KB, which DPPn = n map as they are).
+  // Segmented: SFR names go through DPP3; near data is written with NOF,
+  // which openc166 resolves through the DPP that holds its page (--dpp,
+  // DPPn = n by default), as TASKING's locator does.
   if (Segmented)
     Out << "\tASSUME\tDPP3:SYSTEM\n";
 }

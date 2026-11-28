@@ -21,7 +21,7 @@ declare void @use(ptr) addrspace(4)
 ; CHECK-LABEL: _load_global:
 ; CHECK: EXTS #SEG _g, #1
 ; CHECK-NEXT: MOV R4, SOF _g
-; CHECK-NEXT: ADD R4, SOF _sys
+; CHECK-NEXT: ADD R4, NOF _sys
 ; CHECK-NEXT: RET
 ; LARGE-LABEL: _load_global?F PROC FAR
 ; LARGE: RETS

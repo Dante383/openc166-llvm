@@ -29,7 +29,7 @@ define internal i16 @helper(i16 %x) addrspace(3) {
 ; CHECK:       CALLS SEG _ext, SOF _ext
 ; CHECK:       CALL _nearfn
 ; CHECK:       CALL _helper
-; CHECK:       ADD R4, SOF _g
+; CHECK:       ADD R4, NOF _g
 ; CHECK:       RETS
 ; CHECK-NEXT:  _caller?F ENDP
 define i16 @caller(i16 %x) addrspace(3) {

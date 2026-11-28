@@ -89,7 +89,9 @@ bool C166MCAsmInfo::isAcceptableChar(char C) const {
   return isAlnum(C) || C == '_' || C == '?' || C == '.';
 }
 
-// SOF sym, SEG sym: the segment offset and the segment of a far function.
+// SOF sym, SEG sym: the segment offset and the segment of a far function;
+// NOF sym: the near address of near data, through the DPP that holds its
+// page (an openc166 operator).
 void C166MCAsmInfo::printSpecifierExpr(raw_ostream &OS,
                                        const MCSpecifierExpr &Expr) const {
   switch (Expr.getSpecifier()) {
@@ -104,6 +106,9 @@ void C166MCAsmInfo::printSpecifierExpr(raw_ostream &OS,
     break;
   case C166MCExpr::PAG:
     OS << "PAG ";
+    break;
+  case C166MCExpr::NOF:
+    OS << "NOF ";
     break;
   default:
     llvm_unreachable("unknown C166 specifier");
