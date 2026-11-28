@@ -43,13 +43,18 @@ static SDValue callWithFarPointers(SelectionDAG &DAG, const SDLoc &DL,
   LLVMContext &Ctx = *DAG.getContext();
   Type *PtrTy = PointerType::get(Ctx, 0);
   Type *IntTy = Type::getInt16Ty(Ctx);
-  // size_t and int are 16-bit.
+  // int is 16-bit, and so is size_t but in the huge model.
+  bool Huge = C166::hugeModel(DAG.getTarget());
+  Type *SizeTy = Huge ? Type::getInt32Ty(Ctx) : IntTy;
   auto Word = [&](SDValue V) { return DAG.getZExtOrTrunc(V, DL, MVT::i16); };
+  auto Size_ = [&](SDValue V) {
+    return DAG.getZExtOrTrunc(V, DL, Huge ? MVT::i32 : MVT::i16);
+  };
   TargetLowering::ArgListTy Args;
   Args.emplace_back(Far(Dst), PtrTy);
   Args.emplace_back(SecondPtr ? Far(Second) : Word(Second),
                     SecondPtr ? PtrTy : IntTy);
-  Args.emplace_back(Word(Size), IntTy);
+  Args.emplace_back(Size_(Size), SizeTy);
   const TargetLowering &TLI = DAG.getTargetLoweringInfo();
   TargetLowering::CallLoweringInfo CLI(DAG);
   CLI.setDebugLoc(DL).setChain(Chain).setLibCallee(

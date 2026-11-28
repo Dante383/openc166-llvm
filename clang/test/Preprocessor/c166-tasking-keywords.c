@@ -2,6 +2,9 @@
 // RUN: %clang_cc1 -triple c166 -target-abi large -E -dM %s -o - \
 // RUN:   | FileCheck --check-prefix=LARGE %s
 // LARGE: #define _MODEL 'l'
+// RUN: %clang_cc1 -triple c166 -target-abi huge -E -dM %s -o - \
+// RUN:   | FileCheck --check-prefix=HUGE %s
+// HUGE: #define _MODEL 'h'
 // RUN: not %clang_cc1 -triple c166 -fsyntax-only -DXNEAR %s 2>&1 \
 // RUN:   | FileCheck --check-prefix=XNEAR %s
 

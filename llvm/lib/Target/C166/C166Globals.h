@@ -20,6 +20,7 @@
 #include "llvm/IR/GlobalObject.h"
 #include "llvm/IR/GlobalValue.h"
 #include "llvm/IR/Module.h"
+#include "llvm/Target/TargetMachine.h"
 #include <optional>
 
 namespace llvm {
@@ -112,6 +113,13 @@ inline bool farDataModel(const DataLayout &DL) {
 }
 inline bool farDataModel(const Module &M) {
   return farDataModel(M.getDataLayout());
+}
+
+/// The huge model: as large, and objects may be over 64 KB (XDATA and
+/// XCONST sections, carries into the segment). The data layout is large's,
+/// so the ABI name tells.
+inline bool hugeModel(const TargetMachine &TM) {
+  return TM.Options.MCOptions.getABIName() == "huge";
 }
 
 /// Every model but tiny: A166's $SEGMENTED mode.

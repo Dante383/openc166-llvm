@@ -29,11 +29,16 @@ class LLVM_LIBRARY_VISIBILITY C166TargetInfo : public TargetInfo {
 public:
   /// The memory model, as the ABI name, as in TASKING: "tiny" (near code
   /// and data), "small" (the default: far code, near data), "medium" (near
-  /// code, far data), "large" (far code, far data).
+  /// code, far data), "large" (far code, far data), "huge" (as large, and
+  /// objects may be over 64 KB).
   std::string ABI = "small";
 
-  bool farData() const { return ABI == "medium" || ABI == "large"; }
-  bool farCode() const { return ABI == "small" || ABI == "large"; }
+  bool farData() const {
+    return ABI == "medium" || ABI == "large" || ABI == "huge";
+  }
+  bool farCode() const {
+    return ABI == "small" || ABI == "large" || ABI == "huge";
+  }
 
   C166TargetInfo(const llvm::Triple &Triple, const TargetOptions &)
       : TargetInfo(Triple) {
@@ -72,13 +77,15 @@ public:
     PointerWidth = farData() ? 32 : 16;
     IntPtrType = farData() ? SignedLong : SignedInt;
     PtrDiffType = farData() ? SignedLong : SignedInt;
+    // Objects over 64 KB: size_t is 32-bit in the huge model.
+    SizeType = ABI == "huge" ? UnsignedLong : UnsignedInt;
     resetDataLayout();
   }
 
   StringRef getABI() const override { return ABI; }
   bool setABI(const std::string &Name) override {
     if (Name != "small" && Name != "tiny" && Name != "medium" &&
-        Name != "large")
+        Name != "large" && Name != "huge")
       return false;
     ABI = Name;
     setModel();

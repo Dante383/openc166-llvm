@@ -579,7 +579,11 @@ void C166AsmPrinter::emitFarVariable(const GlobalVariable *GV) {
   MCSymbol *Sym = getSymbol(GV);
   uint64_t Size = DL.getTypeAllocSize(GV->getValueType());
   Align Alignment = getGVAlignment(GV, DL);
-  std::string P = GV->getAddressSpace() == 1 ? ".c166.f" : ".c166.h";
+  // In the huge model _huge and unqualified variables may be over 64 KB:
+  // XDATA and XCONST sections.
+  std::string P = GV->getAddressSpace() == 1 ? ".c166.f"
+                  : C166::hugeModel(TM)     ? ".c166.x"
+                                            : ".c166.h";
   bool Zero = GV->getInitializer()->isNullValue();
   auto Switch = [&](const std::string &Name) {
     OutStreamer->switchSection(

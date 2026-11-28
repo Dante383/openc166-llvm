@@ -25,6 +25,11 @@ using namespace llvm;
 
 #define DEBUG_TYPE "c166-lower"
 
+namespace {
+/// A far address: segment offset, segment.
+using Addr = std::pair<SDValue, SDValue>;
+} // namespace
+
 #define GET_CALLING_CONV_IMPL
 #include "C166GenCallingConv.inc"
 
@@ -662,6 +667,21 @@ static SDValue namedFarVariable(SDValue Off, SDValue Seg, SelectionDAG &DAG,
                                     O->getOffset() + Extra);
 }
 
+/// A far address plus a few bytes, for the second word or byte of an
+/// access. Objects stay inside a 64 KB segment but in the huge model, so
+/// only there the carry goes into the segment.
+static std::pair<SDValue, SDValue> farPlus(std::pair<SDValue, SDValue> A,
+                                           int64_t N, SelectionDAG &DAG,
+                                           const SDLoc &DL) {
+  SDValue C = DAG.getConstant(N, DL, MVT::i16);
+  if (!C166::hugeModel(DAG.getTarget()))
+    return {DAG.getNode(ISD::ADD, DL, MVT::i16, A.first, C), A.second};
+  SDValue R =
+      DAG.getNode(C166ISD::ADD32, DL, DAG.getVTList(MVT::i16, MVT::i16),
+                  A.first, A.second, C, DAG.getConstant(0, DL, MVT::i16));
+  return {R.getValue(0), R.getValue(1)};
+}
+
 /// A load through a _far (EXTP) or _huge (EXTS) pointer: word and byte
 /// accesses, a 32-bit value as two words.
 SDValue C166TargetLowering::lowerFarLoad(LoadSDNode *LD, SelectionDAG &DAG,
@@ -674,7 +694,7 @@ SDValue C166TargetLowering::lowerFarLoad(LoadSDNode *LD, SelectionDAG &DAG,
   EVT MemVT = LD->getMemoryVT();
   EVT VT = LD->getValueType(0);
   ISD::LoadExtType Ext = LD->getExtensionType();
-  auto Access = [&](SDValue O, unsigned Mode, int64_t At, EVT AccVT) {
+  auto Access = [&](Addr A, unsigned Mode, int64_t At, EVT AccVT) {
     MachineMemOperand *MMO = MF.getMachineMemOperand(
         LD->getMemOperand(), At, LocationSize::precise(AccVT.getStoreSize()));
     SDValue M = DAG.getConstant(Mode | Far, DL, MVT::i16);
@@ -682,33 +702,31 @@ SDValue C166TargetLowering::lowerFarLoad(LoadSDNode *LD, SelectionDAG &DAG,
       return DAG.getMemIntrinsicNode(C166ISD::FARLDA, DL,
                                      DAG.getVTList(MVT::i16, MVT::Other),
                                      {LD->getChain(), Sym, M}, AccVT, MMO);
-    return DAG.getMemIntrinsicNode(C166ISD::FARLD, DL,
-                                   DAG.getVTList(MVT::i16, MVT::Other),
-                                   {LD->getChain(), O, Seg, M}, AccVT, MMO);
+    return DAG.getMemIntrinsicNode(
+        C166ISD::FARLD, DL, DAG.getVTList(MVT::i16, MVT::Other),
+        {LD->getChain(), A.first, A.second, M}, AccVT, MMO);
   };
-  auto Plus = [&](SDValue O, int64_t N) {
-    return DAG.getNode(ISD::ADD, DL, MVT::i16, O,
-                       DAG.getConstant(N, DL, MVT::i16));
-  };
+  auto Plus = [&](Addr A, int64_t N) { return farPlus(A, N, DAG, DL); };
   // A word, as two bytes where it may be at an odd address (LLVM splits
   // such near accesses itself, but far ones are made here, before that).
   bool Unaligned = LD->getAlign() < Align(2);
-  auto Word = [&](SDValue O, int64_t At) -> std::pair<SDValue, SDValue> {
+  auto Word = [&](Addr A, int64_t At) -> std::pair<SDValue, SDValue> {
     if (!Unaligned) {
-      SDValue V = Access(O, 0, At, MVT::i16);
+      SDValue V = Access(A, 0, At, MVT::i16);
       return {V, V.getValue(1)};
     }
-    SDValue Lo = Access(O, 2, At, MVT::i8);
-    SDValue Hi = Access(Plus(O, 1), 2, At + 1, MVT::i8);
+    SDValue Lo = Access(A, 2, At, MVT::i8);
+    SDValue Hi = Access(Plus(A, 1), 2, At + 1, MVT::i8);
     SDValue V = DAG.getNode(ISD::OR, DL, MVT::i16, Lo,
                             DAG.getNode(ISD::SHL, DL, MVT::i16, Hi,
                                         DAG.getConstant(8, DL, MVT::i16)));
     return {V, DAG.getNode(ISD::TokenFactor, DL, MVT::Other, Lo.getValue(1),
                            Hi.getValue(1))};
   };
+  Addr Base{Off, Seg};
   if (MemVT == MVT::i32) {
-    auto [Lo, LoChain] = Word(Off, 0);
-    auto [Hi, HiChain] = Word(Plus(Off, 2), 2);
+    auto [Lo, LoChain] = Word(Base, 0);
+    auto [Hi, HiChain] = Word(Plus(Base, 2), 2);
     Chain = DAG.getNode(ISD::TokenFactor, DL, MVT::Other, LoChain, HiChain);
     return DAG.getNode(ISD::BUILD_PAIR, DL, MVT::i32, Lo, Hi);
   }
@@ -719,9 +737,9 @@ SDValue C166TargetLowering::lowerFarLoad(LoadSDNode *LD, SelectionDAG &DAG,
     report_fatal_error("C166: unsupported access through a _far/_huge pointer");
   SDValue V;
   if (MemVT == MVT::i16) {
-    std::tie(V, Chain) = Word(Off, 0);
+    std::tie(V, Chain) = Word(Base, 0);
   } else {
-    V = Access(Off, Ext == ISD::SEXTLOAD ? 4 : 2, 0, MemVT);
+    V = Access(Base, Ext == ISD::SEXTLOAD ? 4 : 2, 0, MemVT);
     Chain = V.getValue(1);
   }
   if (VT == MVT::i32) {
@@ -742,7 +760,7 @@ SDValue C166TargetLowering::lowerFarStore(StoreSDNode *ST,
   auto [Off, Seg] = DAG.SplitScalar(ST->getBasePtr(), DL, MVT::i16, MVT::i16);
   EVT MemVT = ST->getMemoryVT();
   SDValue Val = ST->getValue();
-  auto Access = [&](SDValue V, SDValue O, unsigned Mode, int64_t At,
+  auto Access = [&](SDValue V, Addr A, unsigned Mode, int64_t At,
                     EVT AccVT) {
     MachineMemOperand *MMO = MF.getMachineMemOperand(
         ST->getMemOperand(), At, LocationSize::precise(AccVT.getStoreSize()));
@@ -751,29 +769,27 @@ SDValue C166TargetLowering::lowerFarStore(StoreSDNode *ST,
       return DAG.getMemIntrinsicNode(C166ISD::FARSTA, DL,
                                      DAG.getVTList(MVT::Other),
                                      {ST->getChain(), V, Sym, M}, AccVT, MMO);
-    return DAG.getMemIntrinsicNode(C166ISD::FARST, DL,
-                                   DAG.getVTList(MVT::Other),
-                                   {ST->getChain(), V, O, Seg, M}, AccVT, MMO);
+    return DAG.getMemIntrinsicNode(
+        C166ISD::FARST, DL, DAG.getVTList(MVT::Other),
+        {ST->getChain(), V, A.first, A.second, M}, AccVT, MMO);
   };
-  auto Plus = [&](SDValue O, int64_t N) {
-    return DAG.getNode(ISD::ADD, DL, MVT::i16, O,
-                       DAG.getConstant(N, DL, MVT::i16));
-  };
+  auto Plus = [&](Addr A, int64_t N) { return farPlus(A, N, DAG, DL); };
+  Addr Base{Off, Seg};
   // A word, as two bytes where it may be at an odd address.
   bool Unaligned = ST->getAlign() < Align(2);
-  auto Word = [&](SDValue V, SDValue O, int64_t At) {
+  auto Word = [&](SDValue V, Addr A, int64_t At) {
     if (!Unaligned)
-      return Access(V, O, 0, At, MVT::i16);
+      return Access(V, A, 0, At, MVT::i16);
     SDValue Hi = DAG.getNode(ISD::SRL, DL, MVT::i16, V,
                              DAG.getConstant(8, DL, MVT::i16));
     return DAG.getNode(ISD::TokenFactor, DL, MVT::Other,
-                       Access(V, O, 2, At, MVT::i8),
-                       Access(Hi, Plus(O, 1), 2, At + 1, MVT::i8));
+                       Access(V, A, 2, At, MVT::i8),
+                       Access(Hi, Plus(A, 1), 2, At + 1, MVT::i8));
   };
   if (MemVT == MVT::i32) {
     auto [Lo, Hi] = DAG.SplitScalar(Val, DL, MVT::i16, MVT::i16);
-    return DAG.getNode(ISD::TokenFactor, DL, MVT::Other, Word(Lo, Off, 0),
-                       Word(Hi, Plus(Off, 2), 2));
+    return DAG.getNode(ISD::TokenFactor, DL, MVT::Other, Word(Lo, Base, 0),
+                       Word(Hi, Plus(Base, 2), 2));
   }
   if (Val.getValueType() == MVT::i32)
     Val = DAG.getNode(ISD::TRUNCATE, DL, MVT::i16, Val);
@@ -786,8 +802,8 @@ SDValue C166TargetLowering::lowerFarStore(StoreSDNode *ST,
   if (MemVT != MVT::i16 && MemVT != MVT::i8)
     report_fatal_error("C166: unsupported access through a _far/_huge pointer");
   if (MemVT == MVT::i16)
-    return Word(Val, Off, 0);
-  return Access(Val, Off, 2, 0, MemVT);
+    return Word(Val, Base, 0);
+  return Access(Val, Base, 2, 0, MemVT);
 }
 
 /// Near -> _far/_huge: the page is in the DPP that bits 15-14 of the near

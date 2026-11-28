@@ -15,6 +15,8 @@ int f_size = sizeof(int _far *);  // CHECK: @f_size = global i16 4
 int h_size = sizeof(int _huge *); // CHECK: @h_size = global i16 4
 // Functions are far in the small model: segment offset and segment.
 int fn_size = sizeof(void (*)(void)); // CHECK: @fn_size = global i16 4
+// size_t is 16 bits but in the huge model.
+int z_size = sizeof(__SIZE_TYPE__);   // CHECK: @z_size = global i16 2
 
 // CHECK: define{{.*}} i16 @add(i16 noundef %a, i16 noundef %b){{.*}} addrspace(3)
 int add(int a, int b) { return a + b; }
@@ -29,6 +31,11 @@ int add(int a, int b) { return a + b; }
 // MEDIUM: @p_size = global i16 4
 // MEDIUM: @fn_size = global i16 2
 // MEDIUM: define{{.*}} i16 @add(i16 noundef %a, i16 noundef %b){{.*}} addrspace(4)
+// RUN: %clang_cc1 -triple c166 -target-abi huge -emit-llvm -o - %s \
+// RUN:   | FileCheck --check-prefix=HUGE %s
+// HUGE: target datalayout = "e-m:o-P3-A4-p:32:16-
+// HUGE: @fn_size = global i16 4
+// HUGE: @z_size = global i16 4
 // LARGE: target datalayout = "e-m:o-P3-A4-p:32:16-
 // LARGE: @p_size = global i16 4
 // LARGE: @fn_size = global i16 4
