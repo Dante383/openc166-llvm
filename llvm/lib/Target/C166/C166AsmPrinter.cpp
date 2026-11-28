@@ -136,9 +136,14 @@ MCSymbol *C166AsmPrinter::symbolFor(const GlobalValue *GV) {
     return OutContext.getOrCreateSymbol(BaseSym->getName() + "." + Bit);
   }
   MCSymbol *Sym = getSymbol(GV);
-  if (GV->isDeclaration())
-    Externals.insert(Sym->getName().str() +
-                     (isa<Function>(GV) ? " : NEAR" : " : WORD"));
+  if (GV->isDeclaration()) {
+    // A function's type is how it is called: FAR for CALLS/RETS (far code
+    // models), NEAR for CALL/RET.
+    const char *Type = " : WORD";
+    if (const auto *F = dyn_cast<Function>(GV))
+      Type = C166::isNearFunction(*F) ? " : NEAR" : " : FAR";
+    Externals.insert(Sym->getName().str() + Type);
+  }
   return Sym;
 }
 
@@ -219,7 +224,10 @@ MCOperand C166AsmPrinter::lowerOperand(const MachineOperand &MO) {
   }
   case MachineOperand::MO_ExternalSymbol: {
     MCSymbol *Sym = GetExternalSymbolSymbol(MO.getSymbolName());
-    Externals.insert(Sym->getName().str() + " : NEAR");
+    // Runtime functions are called with CALLS in the far code models.
+    Externals.insert(Sym->getName().str() +
+                     (C166::farCodeModel(getDataLayout()) ? " : FAR"
+                                                          : " : NEAR"));
     return lowerSymbol(Sym, MO.getOffset());
   }
   case MachineOperand::MO_BlockAddress:

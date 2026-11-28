@@ -61,3 +61,9 @@ define ptr addrspace(3) @address() addrspace(3) {
 ; CHECK:      _table:
 ; CHECK-NEXT: DW SOF _ext
 ; CHECK-NEXT: DW SEG _ext
+
+; Each external function is declared as it is called: FAR for CALLS, NEAR
+; for a _near one called with CALL; runtime helpers are called with CALLS.
+; CHECK-DAG: EXTRN _ext : FAR
+; CHECK-DAG: EXTRN _nearfn : NEAR
+; CHECK-DAG: EXTRN ___c166_icall : FAR
