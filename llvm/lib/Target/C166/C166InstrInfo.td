@@ -78,6 +78,18 @@ def C166farlda : SDNode<"C166ISD::FARLDA", SDT_C166FarLdA,
 def C166farsta : SDNode<"C166ISD::FARSTA", SDT_C166FarStA,
                         [SDNPHasChain, SDNPMayStore, SDNPMemOperand]>;
 def C166sub32 : SDNode<"C166ISD::SUB32", SDT_C166Arith32>;
+// Signed add/subtract with overflow: (result, overflow as 0 or 1).
+def SDT_C166ArithO : SDTypeProfile<2, 2, [SDTCisVT<0, i16>, SDTCisVT<1, i16>,
+                                          SDTCisVT<2, i16>, SDTCisVT<3, i16>]>;
+def C166saddo : SDNode<"C166ISD::SADDO", SDT_C166ArithO, [SDNPCommutative]>;
+def C166ssubo : SDNode<"C166ISD::SSUBO", SDT_C166ArithO>;
+// 32-bit saturating add/subtract on word halves: (lo, hi) of a, of b,
+// mode (0 unsigned add, 1 unsigned subtract, 2 signed add, 3 signed sub).
+def SDT_C166Sat32 : SDTypeProfile<2, 5, [SDTCisVT<0, i16>, SDTCisVT<1, i16>,
+                                         SDTCisVT<2, i16>, SDTCisVT<3, i16>,
+                                         SDTCisVT<4, i16>, SDTCisVT<5, i16>,
+                                         SDTCisVT<6, i16>]>;
+def C166sat32 : SDNode<"C166ISD::SAT32", SDT_C166Sat32>;
 
 def SDT_C166CallSeqStart : SDCallSeqStart<[SDTCisVT<0, i16>,
                                            SDTCisVT<1, i16>]>;
@@ -381,7 +393,52 @@ def SUB32ri : C166Pseudo<(outs GPR:$lo, GPR:$hi),
                          [(set GPR:$lo, GPR:$hi,
                                (C166sub32 GPR:$alo, GPR:$ahi, imm:$blo,
                                           imm:$bhi))]>;
+// A register low half and a constant high half (a + (unsigned long)b):
+// ADD lo, blo; ADDC hi, #n.
+def ADD32rh : C166Pseudo<(outs GPR:$lo, GPR:$hi),
+                         (ins GPR:$alo, GPR:$ahi, GPR:$blo, imm16:$bhi), "",
+                         [(set GPR:$lo, GPR:$hi,
+                               (C166add32 GPR:$alo, GPR:$ahi, GPR:$blo,
+                                          imm:$bhi))]>;
+def SUB32rh : C166Pseudo<(outs GPR:$lo, GPR:$hi),
+                         (ins GPR:$alo, GPR:$ahi, GPR:$blo, imm16:$bhi), "",
+                         [(set GPR:$lo, GPR:$hi,
+                               (C166sub32 GPR:$alo, GPR:$ahi, GPR:$blo,
+                                          imm:$bhi))]>;
 }
+
+// Saturating add and subtract: the operation, a jump over the limit when
+// there was no carry (borrow, overflow), and the limit:
+//   ADD rd, b; JMPR cc_NC, 1f; MOV rd, #0FFFFH; 1:
+// Signed, the limit follows from the sign of the wrapped result:
+//   ADD rd, b; JMPR cc_NV, 1f; ASHR rd, #15; XOR rd, #8000H; 1:
+// Expanded when printed, so that nothing comes between the parts.
+let Constraints = "$a = $rd", Defs = [PSW] in {
+def UADDSAT : C166Pseudo<(outs GPR:$rd), (ins GPR:$a, GPR:$b), "",
+                         [(set GPR:$rd, (uaddsat GPR:$a, GPR:$b))]>;
+def USUBSAT : C166Pseudo<(outs GPR:$rd), (ins GPR:$a, GPR:$b), "",
+                         [(set GPR:$rd, (usubsat GPR:$a, GPR:$b))]>;
+def SADDSAT : C166Pseudo<(outs GPR:$rd), (ins GPR:$a, GPR:$b), "",
+                         [(set GPR:$rd, (saddsat GPR:$a, GPR:$b))]>;
+def SSUBSAT : C166Pseudo<(outs GPR:$rd), (ins GPR:$a, GPR:$b), "",
+                         [(set GPR:$rd, (ssubsat GPR:$a, GPR:$b))]>;
+// Signed add/subtract with the overflow as 0 or 1:
+//   ADD rd, b; MOV ov, #0; BMOV ov.0, V
+// (MOV leaves V alone). A branch on ov right after becomes JMP cc_V.
+def SADDO : C166Pseudo<(outs GPR:$rd, GPR:$ov), (ins GPR:$a, GPR:$b), "",
+                       [(set GPR:$rd, GPR:$ov, (C166saddo GPR:$a, GPR:$b))]>;
+def SSUBO : C166Pseudo<(outs GPR:$rd, GPR:$ov), (ins GPR:$a, GPR:$b), "",
+                       [(set GPR:$rd, GPR:$ov, (C166ssubo GPR:$a, GPR:$b))]>;
+}
+// The same for 32 bits: ADD lo, blo; ADDC hi, bhi; JMPR cc_NC, 1f; the
+// limit in both halves (signed: ASHR hi, #15; MOV lo, hi; XOR hi, #8000H).
+let Constraints = "$alo = $lo, $ahi = $hi", Defs = [PSW] in
+def SAT32 : C166Pseudo<(outs GPR:$lo, GPR:$hi),
+                       (ins GPR:$alo, GPR:$ahi, GPR:$blo, GPR:$bhi,
+                            imm16:$mode), "",
+                       [(set GPR:$lo, GPR:$hi,
+                             (C166sat32 GPR:$alo, GPR:$ahi, GPR:$blo,
+                                        GPR:$bhi, timm:$mode))]>;
 
 // Read-modify-write on memory: mem := mem op Rs, and bits of bit-addressable
 // memory. Selected in C++ (C166DAGToDAGISel::tryRMW), since a load and a

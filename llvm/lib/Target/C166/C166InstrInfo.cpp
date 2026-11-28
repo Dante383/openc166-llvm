@@ -258,6 +258,20 @@ unsigned C166InstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
     return (MI.getOperand(4).getImm() & 0xFFFF) == 0 ? 4 : 4 + 4;
   case C166::BITLD:
     return 4 + 4;
+  case C166::ADD32rh:
+  case C166::SUB32rh:
+    return 2 + 4;
+  case C166::UADDSAT:
+  case C166::USUBSAT:
+    return 2 + 2 + 4;
+  case C166::SADDSAT:
+  case C166::SSUBSAT:
+    return 2 + 2 + 2 + 4;
+  case C166::SADDO:
+  case C166::SSUBO:
+    return 2 + 4 + 4;
+  case C166::SAT32:
+    return 2 + 2 + 2 + 4 + 4;
   case C166::MOVBZrpi:
   case C166::MOVBSrpi:
     return 2 + 2;

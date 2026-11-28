@@ -171,6 +171,15 @@ C166TargetLowering::C166TargetLowering(const TargetMachine &TM,
   setOperationAction(ISD::SETCC, MVT::i16, Expand);
   setOperationAction(ISD::SELECT, MVT::i16, Expand);
 
+  // Saturating add/subtract: one pseudo each (operation, jump on carry or
+  // overflow, limit). Signed overflow as a value: ADD, then V into a bit.
+  for (unsigned Op : {ISD::UADDSAT, ISD::USUBSAT, ISD::SADDSAT, ISD::SSUBSAT})
+    setOperationAction(Op, MVT::i16, Legal);
+  for (unsigned Op : {ISD::UADDSAT, ISD::USUBSAT, ISD::SADDSAT, ISD::SSUBSAT})
+    setOperationAction(Op, MVT::i32, Custom);
+  setOperationAction(ISD::SADDO, MVT::i16, Custom);
+  setOperationAction(ISD::SSUBO, MVT::i16, Custom);
+
   setOperationAction(ISD::SIGN_EXTEND_INREG, MVT::i1, Expand);
 
   // MUL leaves both halves in MDH:MDL, DIV both quotient and remainder;
@@ -225,6 +234,17 @@ SDValue C166TargetLowering::LowerOperation(SDValue Op,
     return lowerBlockAddress(Op, DAG);
   case ISD::JumpTable:
     return lowerJumpTable(Op, DAG);
+  case ISD::SADDO:
+  case ISD::SSUBO: {
+    SDLoc DL(Op);
+    SDValue R = DAG.getNode(Op.getOpcode() == ISD::SADDO ? C166ISD::SADDO
+                                                         : C166ISD::SSUBO,
+                            DL, DAG.getVTList(MVT::i16, MVT::i16),
+                            Op.getOperand(0), Op.getOperand(1));
+    SDValue Ov = DAG.getZExtOrTrunc(R.getValue(1), DL,
+                                    Op.getNode()->getValueType(1));
+    return DAG.getMergeValues({R.getValue(0), Ov}, DL);
+  }
   case ISD::BR_CC:
     return lowerBR_CC(Op, DAG);
   case ISD::SELECT_CC:
@@ -324,6 +344,88 @@ static void canonicalize(SDValue &LHS, SDValue &RHS, ISD::CondCode &CC) {
   }
 }
 
+/// A test of a boolean that is itself a compare made into 1 or 0 (a SETCC
+/// that legalisation turned into SELECT_CC 1, 0, as for the overflow bit
+/// of an add or subtract): the test becomes that compare, so the 0/1 value
+/// is never made. Cond is the C166 condition of "LHS cc RHS".
+static void foldBooleanTest(SDValue &LHS, SDValue &RHS, unsigned &Cond) {
+  for (;;) {
+    if (Cond != C166CC::EQ && Cond != C166CC::NE)
+      return;
+    auto *K = dyn_cast<ConstantSDNode>(RHS);
+    if (!K || K->getZExtValue() > 1)
+      return;
+    SDValue V = LHS;
+    while ((V.getOpcode() == ISD::AND && isOneConstant(V.getOperand(1))) ||
+           V.getOpcode() == ISD::ZERO_EXTEND || V.getOpcode() == ISD::TRUNCATE)
+      V = V.getOperand(0);
+    // The carry of an unsigned add or subtract not yet expanded: a + b
+    // carried when the sum is below a, a - b borrowed when a is below b.
+    if ((V.getOpcode() == ISD::UADDO || V.getOpcode() == ISD::USUBO) &&
+        V.getResNo() == 1 && V.getOperand(0).getValueType() == MVT::i16) {
+      bool TestsOne = (Cond == C166CC::NE) == (K->getZExtValue() == 0);
+      Cond = TestsOne ? C166CC::ULT : C166CC::UGE;
+      if (V.getOpcode() == ISD::UADDO) {
+        LHS = SDValue(V.getNode(), 0);
+        RHS = V.getOperand(0);
+      } else {
+        LHS = V.getOperand(0);
+        RHS = V.getOperand(1);
+      }
+      if (isa<ConstantSDNode>(LHS) && !isa<ConstantSDNode>(RHS)) {
+        std::swap(LHS, RHS);
+        Cond = Cond == C166CC::ULT ? C166CC::UGT : C166CC::ULE;
+      }
+      continue;
+    }
+    // A select of 1 or 0 not yet lowered: (lhs, rhs, true, false, cc).
+    if (V.getOpcode() == ISD::SELECT_CC &&
+        V.getOperand(0).getValueType() == MVT::i16) {
+      auto *T = dyn_cast<ConstantSDNode>(V.getOperand(2));
+      auto *F = dyn_cast<ConstantSDNode>(V.getOperand(3));
+      if (!T || !F || T->getZExtValue() + F->getZExtValue() != 1)
+        return;
+      SDValue L = V.getOperand(0), R = V.getOperand(1);
+      ISD::CondCode CC = cast<CondCodeSDNode>(V.getOperand(4))->get();
+      canonicalize(L, R, CC);
+      bool TestsOne = (Cond == C166CC::NE) == (K->getZExtValue() == 0);
+      unsigned Inner = toC166CC(CC);
+      Cond = TestsOne == (T->getZExtValue() == 1) ? Inner
+                                                  : C166CC::reverse(Inner);
+      LHS = L;
+      RHS = R;
+      continue;
+    }
+    // A compare not yet legalised: the same, with its own condition.
+    if (V.getOpcode() == ISD::SETCC &&
+        V.getOperand(0).getValueType() == MVT::i16) {
+      SDValue L = V.getOperand(0), R = V.getOperand(1);
+      ISD::CondCode CC = cast<CondCodeSDNode>(V.getOperand(2))->get();
+      canonicalize(L, R, CC);
+      bool TestsOne = (Cond == C166CC::NE) == (K->getZExtValue() == 0);
+      unsigned Inner = toC166CC(CC);
+      Cond = TestsOne ? Inner : C166CC::reverse(Inner);
+      LHS = L;
+      RHS = R;
+      continue;
+    }
+    if (V.getOpcode() != C166ISD::SELECT_CC)
+      return;
+    auto *T = dyn_cast<ConstantSDNode>(V.getOperand(0));
+    auto *F = dyn_cast<ConstantSDNode>(V.getOperand(1));
+    if (!T || !F || T->getZExtValue() + F->getZExtValue() != 1)
+      return;
+    // V is 1 exactly when the inner compare holds if T is 1.
+    bool InnerTrueIsOne = T->getZExtValue() == 1;
+    // The outer test is true for V == 1 (NE 0 or EQ 1) or for V == 0.
+    bool TestsOne = (Cond == C166CC::NE) == (K->getZExtValue() == 0);
+    unsigned Inner = V.getConstantOperandVal(4);
+    Cond = TestsOne == InnerTrueIsOne ? Inner : C166CC::reverse(Inner);
+    LHS = V.getOperand(2);
+    RHS = V.getOperand(3);
+  }
+}
+
 SDValue C166TargetLowering::lowerBR_CC(SDValue Op, SelectionDAG &DAG) const {
   SDValue Chain = Op.getOperand(0);
   ISD::CondCode CC = cast<CondCodeSDNode>(Op.getOperand(1))->get();
@@ -332,8 +434,10 @@ SDValue C166TargetLowering::lowerBR_CC(SDValue Op, SelectionDAG &DAG) const {
   SDValue Dest = Op.getOperand(4);
   SDLoc DL(Op);
   canonicalize(LHS, RHS, CC);
+  unsigned Cond = toC166CC(CC);
+  foldBooleanTest(LHS, RHS, Cond);
   return DAG.getNode(C166ISD::BRCC, DL, MVT::Other, Chain, LHS, RHS,
-                     DAG.getTargetConstant(toC166CC(CC), DL, MVT::i16), Dest);
+                     DAG.getTargetConstant(Cond, DL, MVT::i16), Dest);
 }
 
 SDValue C166TargetLowering::lowerSELECT_CC(SDValue Op,
@@ -345,8 +449,10 @@ SDValue C166TargetLowering::lowerSELECT_CC(SDValue Op,
   ISD::CondCode CC = cast<CondCodeSDNode>(Op.getOperand(4))->get();
   SDLoc DL(Op);
   canonicalize(LHS, RHS, CC);
+  unsigned Cond = toC166CC(CC);
+  foldBooleanTest(LHS, RHS, Cond);
   return DAG.getNode(C166ISD::SELECT_CC, DL, MVT::i16, TrueV, FalseV, LHS, RHS,
-                     DAG.getTargetConstant(toC166CC(CC), DL, MVT::i16));
+                     DAG.getTargetConstant(Cond, DL, MVT::i16));
 }
 
 SDValue C166TargetLowering::lowerVASTART(SDValue Op, SelectionDAG &DAG) const {
@@ -984,6 +1090,24 @@ void C166TargetLowering::ReplaceNodeResults(SDNode *N,
         Part(Page ? C166::MO_PAG : C166::MO_SEG)));
     return;
   }
+  case ISD::UADDSAT:
+  case ISD::USUBSAT:
+  case ISD::SADDSAT:
+  case ISD::SSUBSAT: {
+    SDLoc DL(N);
+    auto [ALo, AHi] = DAG.SplitScalar(N->getOperand(0), DL, MVT::i16, MVT::i16);
+    auto [BLo, BHi] = DAG.SplitScalar(N->getOperand(1), DL, MVT::i16, MVT::i16);
+    unsigned Mode = N->getOpcode() == ISD::UADDSAT   ? 0
+                    : N->getOpcode() == ISD::USUBSAT ? 1
+                    : N->getOpcode() == ISD::SADDSAT ? 2
+                                                     : 3;
+    SDValue R = DAG.getNode(C166ISD::SAT32, DL,
+                            DAG.getVTList(MVT::i16, MVT::i16), ALo, AHi, BLo,
+                            BHi, DAG.getTargetConstant(Mode, DL, MVT::i16));
+    Results.push_back(DAG.getNode(ISD::BUILD_PAIR, DL, MVT::i32, R.getValue(0),
+                                  R.getValue(1)));
+    return;
+  }
   case ISD::ADD:
   case ISD::SUB: {
     assert(N->getValueType(0) == MVT::i32 && "expected a 32-bit operation");
@@ -991,6 +1115,13 @@ void C166TargetLowering::ReplaceNodeResults(SDNode *N,
     auto [ALo, AHi] = DAG.SplitScalar(N->getOperand(0), DL, MVT::i16, MVT::i16);
     auto [BLo, BHi] = DAG.SplitScalar(N->getOperand(1), DL, MVT::i16, MVT::i16);
     unsigned Opc = N->getOpcode() == ISD::ADD ? C166ISD::ADD32 : C166ISD::SUB32;
+    // A constant high half (a zero-extended word) goes second, where
+    // ADD32rh takes it as ADDC hi, #n.
+    if (Opc == C166ISD::ADD32 && isa<ConstantSDNode>(AHi) &&
+        !isa<ConstantSDNode>(BHi) && !isa<ConstantSDNode>(ALo)) {
+      std::swap(ALo, BLo);
+      std::swap(AHi, BHi);
+    }
     SDValue R = DAG.getNode(Opc, DL, DAG.getVTList(MVT::i16, MVT::i16), ALo,
                             AHi, BLo, BHi);
     Results.push_back(DAG.getNode(ISD::BUILD_PAIR, DL, MVT::i32, R.getValue(0),

@@ -28,6 +28,10 @@ enum CondCode {
   SGE,
   N,  // negative: after an instruction that set the flags from a value
   NN, // not negative
+  C,  // carry (or borrow) out of the instruction just before
+  NC,
+  V,  // signed overflow of the instruction just before
+  NV,
 };
 
 inline const char *name(unsigned CC) {
@@ -44,6 +48,10 @@ inline const char *name(unsigned CC) {
   case SGE: return "cc_SGE";
   case N:   return "cc_N";
   case NN:  return "cc_NN";
+  case C:   return "cc_C";
+  case NC:  return "cc_NC";
+  case V:   return "cc_V";
+  case NV:  return "cc_NV";
   }
   llvm_unreachable("unknown condition code");
 }
@@ -62,6 +70,10 @@ inline CondCode reverse(unsigned CC) {
   case SGE: return SLT;
   case N:   return NN;
   case NN:  return N;
+  case C:   return NC;
+  case NC:  return C;
+  case V:   return NV;
+  case NV:  return V;
   }
   llvm_unreachable("unknown condition code");
 }

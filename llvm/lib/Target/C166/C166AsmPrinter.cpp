@@ -93,6 +93,11 @@ private:
   void emit(unsigned Opcode, ArrayRef<MCOperand> Ops);
   bool expandPseudo(const MachineInstr *MI);
   std::optional<unsigned> flagsAlreadySet(const MachineInstr *MI) const;
+  std::optional<unsigned> carryAlreadySet(const MachineInstr *MI) const;
+  // A branch on the overflow of the SADDO/SSUBO just printed, which is
+  // printed as JMP cc_V / cc_NV on the flags of its ADD or SUB.
+  const MachineInstr *OverflowBranch = nullptr;
+  unsigned OverflowCond = 0;
   void emitLineMarker(const MachineInstr *MI);
 };
 
@@ -288,6 +293,123 @@ void C166AsmPrinter::emit(unsigned Opcode, ArrayRef<MCOperand> Ops) {
   EmitToStreamer(*OutStreamer, Inst);
 }
 
+/// Whether MI writes register R (or a part of it).
+static bool writes(const MachineInstr *MI, Register R) {
+  const TargetRegisterInfo *TRI = MI->getMF()->getSubtarget().getRegisterInfo();
+  return MI->modifiesRegister(R, TRI);
+}
+
+/// Moves, which leave C and V alone (they set only N, Z and E).
+static bool isMove(unsigned Opc) {
+  switch (Opc) {
+  case C166::MOVrr: case C166::MOVri: case C166::MOVrm: case C166::MOVBrm:
+  case C166::MOVra: case C166::MOVBra: case C166::MOVmr: case C166::MOVBmr:
+  case C166::MOVar: case C166::MOVBar: case C166::MOVBZ: case C166::MOVBS:
+  case C166::MOVBZra: case C166::MOVBSra: case C166::MOVrind:
+  case C166::MOVind: case C166::MOVBrind: case C166::MOVBind:
+    return true;
+  default:
+    return false;
+  }
+}
+
+static const MachineInstr *prevReal(const MachineInstr *MI) {
+  const MachineInstr *P = MI->getPrevNode();
+  while (P && P->isDebugInstr())
+    P = P->getPrevNode();
+  return P;
+}
+
+/// For BRCC a, b, cc: the condition to jump on without the CMP when an
+/// ADD or SUB just before has set the flags the CMP would:
+///  - ADD d, s; CMP d, s, ULT/UGE (or CMP s, d, UGT/ULE): the sum is below
+///    an addend exactly when the ADD carried, so cc_C / cc_NC. MOVs to
+///    other registers may come between, as MOV leaves C alone.
+///  - MOV d, a; SUB d, s; CMP a, s (or SUB d, #n; CMP a, #n): the SUB sets
+///    every flag as CMP would, so cc itself.
+std::optional<unsigned>
+C166AsmPrinter::carryAlreadySet(const MachineInstr *MI) const {
+  bool Imm = MI->getOpcode() == C166::BRCCri;
+  if (!MI->getOperand(0).isReg())
+    return std::nullopt;
+  Register A = MI->getOperand(0).getReg();
+  Register B = Imm ? Register() : MI->getOperand(1).getReg();
+  if (!Imm && !MI->getOperand(1).isReg())
+    return std::nullopt;
+  unsigned CC = MI->getOperand(2).getImm();
+
+  const MachineInstr *Prev = prevReal(MI);
+  if (Prev && !Imm && Prev->getOpcode() == C166::SUBrr &&
+      Prev->getOperand(2).getReg() == B) {
+    const MachineInstr *Copy = prevReal(Prev);
+    Register D = Prev->getOperand(0).getReg();
+    if (Copy && Copy->getOpcode() == C166::MOVrr &&
+        Copy->getOperand(0).getReg() == D &&
+        Copy->getOperand(1).getReg() == A && D != A && D != B)
+      return CC;
+  }
+  if (Prev && Imm && Prev->getOpcode() == C166::SUBri &&
+      MI->getOperand(1).isImm() && Prev->getOperand(2).isImm() &&
+      ((Prev->getOperand(2).getImm() ^ MI->getOperand(1).getImm()) & 0xFFFF) == 0) {
+    const MachineInstr *Copy = prevReal(Prev);
+    Register D = Prev->getOperand(0).getReg();
+    if (Copy && Copy->getOpcode() == C166::MOVrr &&
+        Copy->getOperand(0).getReg() == D &&
+        Copy->getOperand(1).getReg() == A && D != A)
+      return CC;
+  }
+  if (Imm)
+    return std::nullopt;
+  // The carry (borrow) cases: MOVs between leave C alone, as long as they
+  // write neither compared register.
+  while (Prev && isMove(Prev->getOpcode()) && !writes(Prev, A) &&
+         !writes(Prev, B))
+    Prev = prevReal(Prev);
+  if (!Prev)
+    return std::nullopt;
+  // ADD d, s: the sum is below an addend exactly when the ADD carried.
+  if (Prev->getOpcode() == C166::ADDrr) {
+    Register D = Prev->getOperand(0).getReg(), S = Prev->getOperand(2).getReg();
+    if (A == D && B == S) {
+      if (CC == C166CC::ULT)
+        return C166CC::C;
+      if (CC == C166CC::UGE)
+        return C166CC::NC;
+    }
+    if (A == S && B == D) {
+      if (CC == C166CC::UGT)
+        return C166CC::C;
+      if (CC == C166CC::ULE)
+        return C166CC::NC;
+    }
+    return std::nullopt;
+  }
+  // MOV d, a; SUB d, s: a - s is above a exactly when the SUB borrowed,
+  // and a is below s then too.
+  if (Prev->getOpcode() == C166::SUBrr) {
+    const MachineInstr *Copy = prevReal(Prev);
+    Register D = Prev->getOperand(0).getReg(), S = Prev->getOperand(2).getReg();
+    if (!Copy || Copy->getOpcode() != C166::MOVrr ||
+        Copy->getOperand(0).getReg() != D)
+      return std::nullopt;
+    Register Orig = Copy->getOperand(1).getReg();
+    if ((A == D && B == Orig) || (A == S && B == Orig)) {
+      // d > a, or s > a: borrow.
+      if (CC == C166CC::UGT)
+        return C166CC::C;
+      if (CC == C166CC::ULE)
+        return C166CC::NC;
+    }
+    if ((A == Orig && B == D) || (A == Orig && B == S)) {
+      if (CC == C166CC::ULT)
+        return C166CC::C;
+      if (CC == C166CC::UGE)
+        return C166CC::NC;
+    }
+  }
+  return std::nullopt;
+}
+
 /// For BRCC r, #0, cc: the condition to jump on without the CMP, if the
 /// instruction just before set Z and N from r. Only Z and N are known
 /// (an ADD or SUB sets C and V from its own operands), so this works for
@@ -393,9 +515,18 @@ bool C166AsmPrinter::expandPseudo(const MachineInstr *MI) {
     return true;
   case C166::BRCCrr:
   case C166::BRCCri: {
+    if (MI == OverflowBranch) {
+      OverflowBranch = nullptr;
+      emit(C166::JMPcc, {MCOperand::createImm(OverflowCond), Op(3)});
+      return true;
+    }
     // CMP Rn, #0 after an instruction that has just set the flags from Rn
-    // is left out (Z and N already say what CMP would).
-    if (std::optional<unsigned> CC = flagsAlreadySet(MI)) {
+    // is left out (Z and N already say what CMP would), and so is a CMP
+    // whose carry (or all of whose flags) an ADD or SUB just before gave.
+    std::optional<unsigned> CC = flagsAlreadySet(MI);
+    if (!CC)
+      CC = carryAlreadySet(MI);
+    if (CC) {
       emit(C166::JMPcc, {MCOperand::createImm(*CC), Op(3)});
       return true;
     }
@@ -480,6 +611,93 @@ bool C166AsmPrinter::expandPseudo(const MachineInstr *MI) {
     bool Add = MI->getOpcode() == C166::ADD32;
     emit(Add ? C166::ADDrr : C166::SUBrr, {Op(0), Op(0), Op(4)});
     emit(Add ? C166::ADDCrr : C166::SUBCrr, {Op(1), Op(5)});
+    return true;
+  }
+  case C166::ADD32rh:
+  case C166::SUB32rh: {
+    bool Add = MI->getOpcode() == C166::ADD32rh;
+    emit(Add ? C166::ADDrr : C166::SUBrr, {Op(0), Op(0), Op(4)});
+    emit(Add ? C166::ADDCri : C166::SUBCri,
+         {Op(1), MCOperand::createImm(MI->getOperand(5).getImm() & 0xFFFF)});
+    return true;
+  }
+  case C166::UADDSAT:
+  case C166::USUBSAT:
+  case C166::SADDSAT:
+  case C166::SSUBSAT: {
+    unsigned Opc = MI->getOpcode();
+    bool Add = Opc == C166::UADDSAT || Opc == C166::SADDSAT;
+    bool Signed = Opc == C166::SADDSAT || Opc == C166::SSUBSAT;
+    MCSymbol *Done = OutContext.createTempSymbol();
+    emit(Add ? C166::ADDrr : C166::SUBrr, {Op(0), Op(0), Op(2)});
+    emit(C166::JMPcc,
+         {MCOperand::createImm(Signed ? C166CC::NV : C166CC::NC),
+          MCOperand::createExpr(MCSymbolRefExpr::create(Done, OutContext))});
+    if (Signed) {
+      // The wrapped result has the wrong sign: FFFFH or 0 from it, then
+      // 7FFFH (it went over) or 8000H (under).
+      emit(C166::ASHRri, {Op(0), Op(0), MCOperand::createImm(15)});
+      emit(C166::XORri, {Op(0), Op(0), MCOperand::createImm(0x8000)});
+    } else {
+      emit(C166::MOVri, {Op(0), MCOperand::createImm(Add ? 0xFFFF : 0)});
+    }
+    OutStreamer->emitLabel(Done);
+    return true;
+  }
+  case C166::SAT32: {
+    unsigned Mode = MI->getOperand(6).getImm();
+    bool Add = Mode == 0 || Mode == 2, Signed = Mode >= 2;
+    MCSymbol *Done = OutContext.createTempSymbol();
+    emit(Add ? C166::ADDrr : C166::SUBrr, {Op(0), Op(0), Op(4)});
+    emit(Add ? C166::ADDCrr : C166::SUBCrr, {Op(1), Op(5)});
+    emit(C166::JMPcc,
+         {MCOperand::createImm(Signed ? C166CC::NV : C166CC::NC),
+          MCOperand::createExpr(MCSymbolRefExpr::create(Done, OutContext))});
+    if (Signed) {
+      emit(C166::ASHRri, {Op(1), Op(1), MCOperand::createImm(15)});
+      emit(C166::MOVrr, {Op(0), Op(1)});
+      emit(C166::XORri, {Op(1), Op(1), MCOperand::createImm(0x8000)});
+    } else {
+      MCOperand Limit = MCOperand::createImm(Add ? 0xFFFF : 0);
+      emit(C166::MOVri, {Op(0), Limit});
+      emit(C166::MOVri, {Op(1), Limit});
+    }
+    OutStreamer->emitLabel(Done);
+    return true;
+  }
+  case C166::SADDO:
+  case C166::SSUBO: {
+    bool Add = MI->getOpcode() == C166::SADDO;
+    emit(Add ? C166::ADDrr : C166::SUBrr, {Op(0), Op(0), Op(3)});
+    // A branch on the overflow right after, where nothing else needs it:
+    // JMP cc_V on the flags of the ADD.
+    Register Ov = MI->getOperand(1).getReg();
+    // MOVs between leave V alone.
+    const MachineInstr *Next = MI->getNextNode();
+    while (Next && (Next->isDebugInstr() ||
+                    (isMove(Next->getOpcode()) && !writes(Next, Ov))))
+      Next = Next->getNextNode();
+    if (Next && Next->getOpcode() == C166::BRCCri &&
+        Next->getOperand(0).getReg() == Ov && Next->getOperand(1).isImm() &&
+        Next->getOperand(1).getImm() == 0 &&
+        (Next->getOperand(2).getImm() == C166CC::NE ||
+         Next->getOperand(2).getImm() == C166CC::EQ) &&
+        none_of(MI->getParent()->successors(),
+                [&](const MachineBasicBlock *S) { return S->isLiveIn(Ov); })) {
+      bool LaterUse = false;
+      for (const MachineInstr *I = Next->getNextNode(); I; I = I->getNextNode())
+        LaterUse |= I->readsRegister(Ov, nullptr);
+      if (!LaterUse) {
+        OverflowBranch = Next;
+        OverflowCond =
+            Next->getOperand(2).getImm() == C166CC::NE ? C166CC::V : C166CC::NV;
+        return true;
+      }
+    }
+    emit(C166::MOVri, {Op(1), MCOperand::createImm(0)});
+    emit(C166::BMOVrb, {Op(1), MCOperand::createExpr(MCSymbolRefExpr::create(
+                                    OutContext.getOrCreateSymbol("V"),
+                                    OutContext))});
     return true;
   }
   case C166::ADD32ri:
