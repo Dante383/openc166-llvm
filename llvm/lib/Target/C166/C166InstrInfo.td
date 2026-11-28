@@ -31,6 +31,12 @@ def SDT_C166SelectCC : SDTypeProfile<1, 5, [SDTCisVT<0, i16>,
                                             SDTCisVT<4, i16>,
                                             SDTCisVT<5, i16>]>;
 
+// A _Bool result in USR0 (PSW.6), as TASKING returns a bit: set before
+// RET, read after the call.
+def C166setusr0  : SDNode<"C166ISD::SETUSR0", SDTypeProfile<0, 1, [SDTCisVT<0, i16>]>,
+                          [SDNPHasChain, SDNPOptInGlue, SDNPOutGlue]>;
+def C166getusr0  : SDNode<"C166ISD::GETUSR0", SDTypeProfile<1, 0, [SDTCisVT<0, i16>]>,
+                          [SDNPHasChain, SDNPInGlue, SDNPOutGlue]>;
 def C166ret      : SDNode<"C166ISD::RET", SDTNone,
                           [SDNPHasChain, SDNPOptInGlue, SDNPVariadic]>;
 def C166Wrapper  : SDNode<"C166ISD::WRAPPER", SDT_C166Wrapper>;
@@ -252,6 +258,8 @@ defm : AbsAccess<(i16 imm:$a), (ins imm:$a)>;
 }
 
 def : Pat<(sext_inreg GPR:$r, i8), (MOVBS GPR:$r)>;
+// x & 255 as MOVBZ (2 bytes, not AND #255 in 4).
+def : Pat<(and GPR:$r, 255), (MOVBZ GPR:$r)>;
 
 // Addresses as values.
 def : Pat<(C166Wrapper tglobaladdr:$g),   (MOVri tglobaladdr:$g)>;
@@ -661,6 +669,16 @@ def BMOVbr : C166Inst<4, (outs), (ins bitsym:$bit, GPR:$rs),
 }
 def BMOVrb : C166Inst<4, (outs), (ins GPR:$rd, bitsym:$bit),
                       "BMOV\t$rd.0, $bit", []>;
+}
+
+let hasSideEffects = 1 in {
+let Defs = [USR0] in
+def SETUSR0 : C166Inst<4, (outs), (ins GPR:$rs), "BMOV\tUSR0, $rs.0",
+                       [(C166setusr0 GPR:$rs)]>;
+let Uses = [USR0], Defs = [PSW] in
+def GETUSR0 : C166Inst<6, (outs GPR:$rd), (ins),
+                       "MOV\t$rd, #0\n\tBMOV\t$rd.0, USR0",
+                       [(set GPR:$rd, (C166getusr0))]>;
 }
 
 let AddedComplexity = 20 in {

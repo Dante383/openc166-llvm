@@ -40,6 +40,9 @@ foreach i = 8 - 15 in
 // Every data move sets N and Z too, so the code generator never lets a
 // register copy come between a flag-setting instruction and its user.
 def PSW : C166Reg<0, "PSW">;
+// PSW.6, which TASKING returns a bit result in. Apart from PSW, since no
+// flag-setting instruction changes it.
+def USR0 : C166Reg<0, "USR0">;
 // Multiply/divide registers.
 def MDL : C166Reg<0, "MDL">;
 def MDH : C166Reg<0, "MDH">;

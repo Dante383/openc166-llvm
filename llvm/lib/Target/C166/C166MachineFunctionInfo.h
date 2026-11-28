@@ -10,12 +10,16 @@
 #define LLVM_LIB_TARGET_C166_C166MACHINEFUNCTIONINFO_H
 
 #include "llvm/CodeGen/MachineFunction.h"
+#include <optional>
 
 namespace llvm {
 
 class C166MachineFunctionInfo : public MachineFunctionInfo {
   /// Frame index of the first variadic argument on the user stack.
   int VarArgsFrameIndex = 0;
+  /// TASKING's return block (a struct or double result): the fixed object
+  /// above the stack arguments, whose address the function returns in R4.
+  std::optional<int> RetBlockFrameIndex;
 
 public:
   C166MachineFunctionInfo(const Function &F, const TargetSubtargetInfo *STI) {}
@@ -29,6 +33,8 @@ public:
 
   int getVarArgsFrameIndex() const { return VarArgsFrameIndex; }
   void setVarArgsFrameIndex(int FI) { VarArgsFrameIndex = FI; }
+  std::optional<int> getRetBlockFrameIndex() const { return RetBlockFrameIndex; }
+  void setRetBlockFrameIndex(int FI) { RetBlockFrameIndex = FI; }
 };
 
 } // namespace llvm

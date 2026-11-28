@@ -69,6 +69,16 @@ static bool CC_C166(unsigned ValNo, MVT ValVT, MVT LocVT,
     return false;
   }
 
+  // A result returned through memory (a struct, a double) goes in
+  // TASKING's return block: the caller reserves it on the user stack above
+  // the stack arguments, and it is no argument. A variadic function's
+  // callee cannot know where that is, so there it is a hidden pointer
+  // argument.
+  if (ArgFlags.isSRet() && !State.isVarArg()) {
+    State.addLoc(CCValAssign::getCustomMem(ValNo, ValVT, 0, LocVT, LocInfo));
+    return false;
+  }
+
   // The hidden pointer for a result returned through memory is a pointer,
   // even where its OrigTy is the (floating-point) result type.
   bool Stack = State.getStackSize() != 0 ||
@@ -379,6 +389,26 @@ SDValue C166TargetLowering::LowerFormalArguments(
 
   for (const CCValAssign &VA : ArgLocs) {
     SDValue Arg;
+    if (VA.isMemLoc() && VA.needsCustom()) {
+      // The return block, above the stack arguments.
+      const Function &F = MF.getFunction();
+      Type *RetTy = F.getParamStructRetType(0);
+      if (!RetTy)
+        RetTy = F.getReturnType(); // a result LLVM returns through memory
+      uint64_t Size = RetTy->isSized()
+                          ? MF.getDataLayout().getTypeAllocSize(RetTy)
+                          : 2;
+      int FI = MFI.CreateFixedObject(alignTo(Size, 2), CCInfo.getStackSize(),
+                                     false);
+      MF.getInfo<C166MachineFunctionInfo>()->setRetBlockFrameIndex(FI);
+      Arg = DAG.getFrameIndex(FI, MVT::i16);
+      if (VA.getValVT() == MVT::i32) {
+        auto [Off, Seg] = C166::nearToFar(Arg, DAG, DL);
+        Arg = DAG.getNode(ISD::BUILD_PAIR, DL, MVT::i32, Off, Seg);
+      }
+      InVals.push_back(Arg);
+      continue;
+    }
     if (VA.isRegLoc()) {
       Register VReg = RegInfo.createVirtualRegister(&C166::GPRRegClass);
       RegInfo.addLiveIn(VA.getLocReg(), VReg);
@@ -452,7 +482,23 @@ SDValue C166TargetLowering::LowerCall(TargetLowering::CallLoweringInfo &CLI,
       report_fatal_error("C166: cannot pass this argument");
   }
 
-  unsigned NumBytes = CCInfo.getStackSize();
+  // TASKING's return block, above the stack arguments.
+  unsigned ArgBytes = CCInfo.getStackSize();
+  uint64_t RetBlockBytes = 0;
+  SDValue RetDest;
+  for (const CCValAssign &VA : ArgLocs) {
+    if (!VA.isMemLoc() || !VA.needsCustom())
+      continue;
+    const TargetLowering::ArgListEntry &E =
+        CLI.getArgs()[Outs[VA.getValNo()].OrigArgIndex];
+    Type *RetTy = E.IndirectType;
+    RetBlockBytes = alignTo(
+        RetTy && RetTy->isSized() ? MF.getDataLayout().getTypeAllocSize(RetTy)
+                                  : 2,
+        2);
+    RetDest = OutVals[VA.getValNo()];
+  }
+  unsigned NumBytes = ArgBytes + RetBlockBytes;
   Chain = DAG.getCALLSEQ_START(Chain, NumBytes, 0, DL);
 
   SmallVector<std::pair<Register, SDValue>, 4> RegsToPass;
@@ -461,6 +507,8 @@ SDValue C166TargetLowering::LowerCall(TargetLowering::CallLoweringInfo &CLI,
   for (unsigned I = 0, E = ArgLocs.size(); I != E; ++I) {
     const CCValAssign &VA = ArgLocs[I];
     SDValue Arg = OutVals[I];
+    if (VA.isMemLoc() && VA.needsCustom())
+      continue; // the return block: copied out after the call
     switch (VA.getLocInfo()) {
     case CCValAssign::Full:
       break;
@@ -551,12 +599,33 @@ SDValue C166TargetLowering::LowerCall(TargetLowering::CallLoweringInfo &CLI,
   Chain = DAG.getCALLSEQ_END(Chain, NumBytes, 0, Glue, DL);
   Glue = Chain.getValue(1);
 
+  if (RetBlockBytes) {
+    // The result, from the return block to where the caller wants it.
+    SDValue Block =
+        DAG.getNode(ISD::ADD, DL, MVT::i16,
+                    DAG.getCopyFromReg(Chain, DL, C166::R0, MVT::i16),
+                    DAG.getConstant(ArgBytes, DL, MVT::i16));
+    Chain = DAG.getMemcpy(Chain, DL, RetDest, Block,
+                          DAG.getConstant(RetBlockBytes, DL, MVT::i16),
+                          Align(2), Align(2), /*isVol=*/false,
+                          /*AlwaysInline=*/true, /*CI=*/nullptr, std::nullopt,
+                          MachinePointerInfo(), MachinePointerInfo());
+  }
+
   SmallVector<CCValAssign, 4> RVLocs;
   CCState RVInfo(CLI.CallConv, CLI.IsVarArg, MF, RVLocs, *DAG.getContext());
   RVInfo.AnalyzeCallResult(Ins, RetCC_C166);
   for (const CCValAssign &VA : RVLocs) {
-    SDValue V =
-        DAG.getCopyFromReg(Chain, DL, VA.getLocReg(), VA.getLocVT(), Glue);
+    SDValue V;
+    if (Ins[VA.getValNo()].OrigTy &&
+        Ins[VA.getValNo()].OrigTy->isIntegerTy(1)) {
+      // A _Bool result comes in USR0 (TASKING's bit result).
+      V = DAG.getNode(C166ISD::GETUSR0, DL,
+                      DAG.getVTList(MVT::i16, MVT::Other, MVT::Glue), Chain,
+                      Glue);
+    } else {
+      V = DAG.getCopyFromReg(Chain, DL, VA.getLocReg(), VA.getLocVT(), Glue);
+    }
     Chain = V.getValue(1);
     Glue = V.getValue(2);
     if (VA.getLocInfo() != CCValAssign::Full)
@@ -607,9 +676,30 @@ C166TargetLowering::LowerReturn(SDValue Chain, CallingConv::ID CallConv,
     default:
       llvm_unreachable("unexpected return value location");
     }
+    if (Outs[VA.getValNo()].OrigTy &&
+        Outs[VA.getValNo()].OrigTy->isIntegerTy(1)) {
+      // A _Bool result goes in USR0, as TASKING returns a bit.
+      Chain = DAG.getNode(C166ISD::SETUSR0, DL,
+                          DAG.getVTList(MVT::Other, MVT::Glue),
+                          Glue ? ArrayRef<SDValue>{Chain, Val, Glue}
+                               : ArrayRef<SDValue>{Chain, Val});
+      Glue = Chain.getValue(1);
+      RetOps.push_back(DAG.getRegister(C166::USR0, MVT::i16));
+      continue;
+    }
     Chain = DAG.getCopyToReg(Chain, DL, VA.getLocReg(), Val, Glue);
     Glue = Chain.getValue(1);
     RetOps.push_back(DAG.getRegister(VA.getLocReg(), VA.getLocVT()));
+  }
+
+  // A function with a return block returns its address in R4, as TASKING
+  // does.
+  if (std::optional<int> FI =
+          MF.getInfo<C166MachineFunctionInfo>()->getRetBlockFrameIndex()) {
+    Chain = DAG.getCopyToReg(Chain, DL, C166::R4,
+                             DAG.getFrameIndex(*FI, MVT::i16), Glue);
+    Glue = Chain.getValue(1);
+    RetOps.push_back(DAG.getRegister(C166::R4, MVT::i16));
   }
 
   RetOps[0] = Chain;
