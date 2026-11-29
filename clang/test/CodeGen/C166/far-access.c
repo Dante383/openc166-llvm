@@ -90,7 +90,7 @@ unsigned srch(const unsigned _shuge *p, unsigned x) {
 // A search whose position is used after the loop: one induction variable,
 // not a second one that LSR's own cost model finds worse.
 // CHECK-LABEL: _pos?F
-// CHECK: %do.body
+// CHECK: ?LBB{{[0-9_]+}}:
 // CHECK: SUB R{{[0-9]+}}, #2
 // CHECK-NEXT: EXTS
 // CHECK-NEXT: MOV
