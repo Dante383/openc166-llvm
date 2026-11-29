@@ -20,6 +20,8 @@ class PassRegistry;
 
 FunctionPass *createC166ISelDag(C166TargetMachine &TM,
                                 CodeGenOptLevel OptLevel);
+FunctionPass *createC166OverflowSelect();
+FunctionPass *createC166FlagBranches();
 void initializeC166AsmPrinterPass(PassRegistry &);
 void initializeC166DAGToDAGISelLegacyPass(PassRegistry &);
 

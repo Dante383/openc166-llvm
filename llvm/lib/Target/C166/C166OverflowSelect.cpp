@@ -1,0 +1,166 @@
+//===-- C166OverflowSelect.cpp - Selects on an overflow bit as branches ---===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+//
+// A select on the overflow bit of an add or subtract (the saturating
+// pattern of __builtin_add_overflow):
+//
+//   %s = call {i32, i1} @llvm.sadd.with.overflow.i32(%a, %b)
+//   %o = extractvalue %s, 1
+//   %v = select i1 %o, i32 %limit, i32 %r
+//
+// becomes a branch on %o, with the instructions that only work out the
+// value for one side moved into that side. The C166 has no conditional
+// move, so a select is a branch anyway; as a branch on the overflow bit
+// straight after the ADD/ADDC it is printed as JMP cc_V on the flags,
+// whereas computing the limit first would change them.
+//
+//===----------------------------------------------------------------------===//
+
+#include "C166.h"
+#include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/IR/Function.h"
+#include "llvm/IR/Instructions.h"
+#include "llvm/IR/IntrinsicInst.h"
+#include "llvm/Pass.h"
+#include "llvm/Transforms/Utils/BasicBlockUtils.h"
+
+using namespace llvm;
+
+namespace {
+
+class C166OverflowSelect : public FunctionPass {
+public:
+  static char ID;
+  C166OverflowSelect() : FunctionPass(ID) {}
+  StringRef getPassName() const override {
+    return "C166 selects on an overflow bit as branches";
+  }
+  bool runOnFunction(Function &F) override;
+};
+
+} // namespace
+
+char C166OverflowSelect::ID = 0;
+
+/// Whether C is the overflow bit of an add or subtract with overflow.
+static bool isOverflowBit(Value *C) {
+  auto *EV = dyn_cast<ExtractValueInst>(C);
+  if (!EV || EV->getNumIndices() != 1 || EV->getIndices()[0] != 1)
+    return false;
+  auto *II = dyn_cast<IntrinsicInst>(EV->getAggregateOperand());
+  if (!II)
+    return false;
+  switch (II->getIntrinsicID()) {
+  case Intrinsic::sadd_with_overflow:
+  case Intrinsic::ssub_with_overflow:
+  case Intrinsic::uadd_with_overflow:
+  case Intrinsic::usub_with_overflow:
+    return II->getType()->getStructElementType(0)->getIntegerBitWidth() <= 32;
+  default:
+    return false;
+  }
+}
+
+/// The instructions of BB that only compute the true (or false) values of
+/// Selects: they can move into the block for that side.
+static SmallVector<Instruction *, 8> onlyFor(ArrayRef<SelectInst *> Selects,
+                                             bool TrueSide, BasicBlock *BB) {
+  SmallPtrSet<Instruction *, 8> Set;
+  SmallVector<Instruction *, 8> Work;
+  auto UsedOnSide = [&](Instruction *I, Instruction *U) {
+    if (Set.count(U))
+      return true;
+    auto *S = dyn_cast<SelectInst>(U);
+    if (!S || !is_contained(Selects, S) || S->getCondition() == I)
+      return false;
+    return (TrueSide ? S->getTrueValue() : S->getFalseValue()) == I &&
+           (TrueSide ? S->getFalseValue() : S->getTrueValue()) != I;
+  };
+  auto Try = [&](Value *V) {
+    auto *I = dyn_cast<Instruction>(V);
+    // The results of the add or subtract stay with it: selection fuses
+    // the overflow test with the operation only within one block.
+    if (!I || I->getParent() != BB || isa<PHINode>(I) ||
+        isa<ExtractValueInst>(I) || I->isTerminator() ||
+        I->mayHaveSideEffects() || I->mayReadFromMemory() || Set.count(I))
+      return;
+    for (User *U : I->users())
+      if (!UsedOnSide(I, cast<Instruction>(U)))
+        return;
+    Set.insert(I);
+    Work.push_back(I);
+  };
+  for (SelectInst *S : Selects)
+    Try(TrueSide ? S->getTrueValue() : S->getFalseValue());
+  while (!Work.empty()) {
+    Instruction *I = Work.pop_back_val();
+    for (Value *Op : I->operands())
+      Try(Op);
+  }
+  SmallVector<Instruction *, 8> Order;
+  for (Instruction &I : *BB)
+    if (Set.count(&I))
+      Order.push_back(&I);
+  return Order;
+}
+
+bool C166OverflowSelect::runOnFunction(Function &F) {
+  if (skipFunction(F))
+    return false;
+  bool Changed = false;
+  // Blocks made here come after the one split, and are visited in turn.
+  for (Function::iterator FI = F.begin(); FI != F.end(); ++FI) {
+    BasicBlock *BB = &*FI;
+    for (Instruction &I : *BB) {
+      auto *SI = dyn_cast<SelectInst>(&I);
+      if (!SI || !isOverflowBit(SI->getCondition()))
+        continue;
+      // The selects on the same bit that follow, as one branch.
+      SmallVector<SelectInst *, 2> Selects;
+      for (BasicBlock::iterator It = SI->getIterator(); It != BB->end(); ++It) {
+        auto *S = dyn_cast<SelectInst>(&*It);
+        if (!S || S->getCondition() != SI->getCondition())
+          break;
+        Selects.push_back(S);
+      }
+      SmallVector<Instruction *, 8> TrueSide = onlyFor(Selects, true, BB);
+      SmallVector<Instruction *, 8> FalseSide = onlyFor(Selects, false, BB);
+      // Nothing to move: the select costs no more than a branch would.
+      if (TrueSide.empty() && FalseSide.empty())
+        continue;
+
+      Instruction *ThenTerm = nullptr, *ElseTerm = nullptr;
+      SplitBlockAndInsertIfThenElse(SI->getCondition(), SI->getIterator(),
+                                    &ThenTerm, &ElseTerm);
+      BasicBlock *Then = ThenTerm->getParent(), *Else = ElseTerm->getParent();
+      for (Instruction *X : TrueSide)
+        X->moveBefore(ThenTerm->getIterator());
+      for (Instruction *X : FalseSide)
+        X->moveBefore(ElseTerm->getIterator());
+      BasicBlock *Tail = SI->getParent();
+      for (SelectInst *S : Selects) {
+        PHINode *P = PHINode::Create(S->getType(), 2, "", Tail->begin());
+        P->takeName(S);
+        P->addIncoming(S->getTrueValue(), Then);
+        P->addIncoming(S->getFalseValue(), Else);
+        S->replaceAllUsesWith(P);
+        P->setDebugLoc(S->getDebugLoc());
+      }
+      for (SelectInst *S : Selects)
+        S->eraseFromParent();
+      Changed = true;
+      // The rest of the block is now Tail, which the outer loop reaches.
+      break;
+    }
+  }
+  return Changed;
+}
+
+FunctionPass *llvm::createC166OverflowSelect() {
+  return new C166OverflowSelect();
+}

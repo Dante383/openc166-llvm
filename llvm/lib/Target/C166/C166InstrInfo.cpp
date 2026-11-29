@@ -82,6 +82,9 @@ static bool isCondBranch(unsigned Opc) {
   switch (Opc) {
   case C166::BRCCrr:
   case C166::BRCCri:
+  case C166::MULBRZ:
+  case C166::MULUBRZ:
+  case C166::BCMPBR:
   case C166::JBb:
   case C166::JNBb:
   case C166::JBr:
@@ -204,7 +207,12 @@ bool C166InstrInfo::reverseBranchCondition(
   switch (Cond[0].getImm()) {
   case C166::BRCCrr:
   case C166::BRCCri:
+  case C166::MULBRZ:
+  case C166::MULUBRZ:
     Cond[3].setImm(C166CC::reverse(Cond[3].getImm()));
+    return false;
+  case C166::BCMPBR:
+    Cond[4].setImm(C166CC::reverse(Cond[4].getImm()));
     return false;
   case C166::JBb:
     Cond[0].setImm(C166::JNBb);
@@ -245,6 +253,17 @@ unsigned C166InstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
   case C166::MULHS16:
   case C166::MULHU16:
     return 2 + 4;
+  case C166::MUL32:
+  case C166::MULU32:
+    return 2 + 4 + 4;
+  case C166::MULBRZ:
+  case C166::MULUBRZ:
+    return 2 + 4;
+  case C166::BCMPBR:
+    return 4 + 4;
+  case C166::SADDO32:
+  case C166::SSUBO32:
+    return 2 + 2 + 4 + 4;
   case C166::SDIV16:
   case C166::UDIV16:
   case C166::SREM16:

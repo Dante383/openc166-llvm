@@ -83,6 +83,13 @@ def SDT_C166ArithO : SDTypeProfile<2, 2, [SDTCisVT<0, i16>, SDTCisVT<1, i16>,
                                           SDTCisVT<2, i16>, SDTCisVT<3, i16>]>;
 def C166saddo : SDNode<"C166ISD::SADDO", SDT_C166ArithO, [SDNPCommutative]>;
 def C166ssubo : SDNode<"C166ISD::SSUBO", SDT_C166ArithO>;
+// The same on 32 bits: (lo, hi, overflow) of (lo, hi) of a op (lo, hi) of b.
+def SDT_C166ArithO32 : SDTypeProfile<3, 4, [SDTCisVT<0, i16>, SDTCisVT<1, i16>,
+                                            SDTCisVT<2, i16>, SDTCisVT<3, i16>,
+                                            SDTCisVT<4, i16>, SDTCisVT<5, i16>,
+                                            SDTCisVT<6, i16>]>;
+def C166saddo32 : SDNode<"C166ISD::SADDO32", SDT_C166ArithO32>;
+def C166ssubo32 : SDNode<"C166ISD::SSUBO32", SDT_C166ArithO32>;
 // 32-bit saturating add/subtract on word halves: (lo, hi) of a, of b,
 // mode (0 unsigned add, 1 unsigned subtract, 2 signed add, 3 signed sub).
 def SDT_C166Sat32 : SDTypeProfile<2, 5, [SDTCisVT<0, i16>, SDTCisVT<1, i16>,
@@ -430,6 +437,20 @@ def SADDO : C166Pseudo<(outs GPR:$rd, GPR:$ov), (ins GPR:$a, GPR:$b), "",
 def SSUBO : C166Pseudo<(outs GPR:$rd, GPR:$ov), (ins GPR:$a, GPR:$b), "",
                        [(set GPR:$rd, GPR:$ov, (C166ssubo GPR:$a, GPR:$b))]>;
 }
+// The same on 32 bits: ADD lo, blo; ADDC hi, bhi; MOV ov, #0; BMOV ov.0, V.
+// After ADDC (SUBC), V is the overflow of the whole 32-bit operation.
+let Constraints = "$alo = $lo, $ahi = $hi", Defs = [PSW] in {
+def SADDO32 : C166Pseudo<(outs GPR:$lo, GPR:$hi, GPR:$ov),
+                         (ins GPR:$alo, GPR:$ahi, GPR:$blo, GPR:$bhi), "",
+                         [(set GPR:$lo, GPR:$hi, GPR:$ov,
+                               (C166saddo32 GPR:$alo, GPR:$ahi, GPR:$blo,
+                                            GPR:$bhi))]>;
+def SSUBO32 : C166Pseudo<(outs GPR:$lo, GPR:$hi, GPR:$ov),
+                         (ins GPR:$alo, GPR:$ahi, GPR:$blo, GPR:$bhi), "",
+                         [(set GPR:$lo, GPR:$hi, GPR:$ov,
+                               (C166ssubo32 GPR:$alo, GPR:$ahi, GPR:$blo,
+                                            GPR:$bhi))]>;
+}
 // The same for 32 bits: ADD lo, blo; ADDC hi, bhi; JMPR cc_NC, 1f; the
 // limit in both halves (signed: ASHR hi, #15; MOV lo, hi; XOR hi, #8000H).
 let Constraints = "$alo = $lo, $ahi = $hi", Defs = [PSW] in
@@ -537,7 +558,9 @@ def MULUrr  : C166Inst<2, (outs), (ins GPR:$a, GPR:$b), "MULU\t$a, $b", []>;
 def DIVr    : C166Inst<2, (outs), (ins GPR:$b), "DIV\t$b", []>;
 def DIVUr   : C166Inst<2, (outs), (ins GPR:$b), "DIVU\t$b", []>;
 def MOVtoMDL   : C166Inst<4, (outs), (ins GPR:$a), "MOV\tMDL, $a", []>;
+let Uses = [MDL] in
 def MOVfromMDL : C166Inst<4, (outs GPR:$rd), (ins), "MOV\t$rd, MDL", []>;
+let Uses = [MDH] in
 def MOVfromMDH : C166Inst<4, (outs GPR:$rd), (ins), "MOV\t$rd, MDH", []>;
 
 let Defs = [MDL, MDH, PSW] in {
@@ -548,6 +571,12 @@ def MULHS16 : C166Pseudo<(outs GPR:$rd), (ins GPR:$a, GPR:$b), "",
                          [(set GPR:$rd, (mulhs GPR:$a, GPR:$b))]>;
 def MULHU16 : C166Pseudo<(outs GPR:$rd), (ins GPR:$a, GPR:$b), "",
                          [(set GPR:$rd, (mulhu GPR:$a, GPR:$b))]>;
+// Both halves of the product from one MUL/MULU: MOV lo, MDL; MOV hi, MDH
+// (either left out when nothing reads it).
+def MUL32   : C166Pseudo<(outs GPR:$lo, GPR:$hi), (ins GPR:$a, GPR:$b), "",
+                         [(set GPR:$lo, GPR:$hi, (smullohi GPR:$a, GPR:$b))]>;
+def MULU32  : C166Pseudo<(outs GPR:$lo, GPR:$hi), (ins GPR:$a, GPR:$b), "",
+                         [(set GPR:$lo, GPR:$hi, (umullohi GPR:$a, GPR:$b))]>;
 }
 def SDIV16  : C166Pseudo<(outs GPR:$rd), (ins GPR:$a, GPR:$b), "",
                          [(set GPR:$rd, (sdiv GPR:$a, GPR:$b))]>;
@@ -584,6 +613,23 @@ def BRCCri : C166Pseudo<(outs),
                         (ins GPR:$a, imm16:$b, cccode:$cc, brtarget:$dst), "",
                         [(C166brcc GPR:$a, imm:$b, timm:$cc, bb:$dst)]>;
 }
+// BCMP r.b1, r.b2 + JMP cc_N/cc_NN: whether two bits of a register differ
+// (BCMP sets N to their XOR), for (x ^ (x >> n)) & (1 << b2) (C166FlagBranches).
+let Defs = [PSW] in
+def BCMPBR : C166Pseudo<(outs),
+                        (ins GPR:$r, imm16:$b1, imm16:$b2, cccode:$cc,
+                             brtarget:$dst), "", []>;
+// MUL/MULU a, b + JMP cc_EQ/cc_NE on whether the 32-bit product is zero
+// (MUL and MULU set Z from all of MDH:MDL). The product stays in MDH:MDL
+// for the successors, which read it first thing (C166MulBranch).
+let Defs = [MDL, MDH, PSW] in {
+def MULBRZ  : C166Pseudo<(outs),
+                         (ins GPR:$a, GPR:$b, cccode:$cc, brtarget:$dst), "",
+                         []>;
+def MULUBRZ : C166Pseudo<(outs),
+                         (ins GPR:$a, GPR:$b, cccode:$cc, brtarget:$dst), "",
+                         []>;
+}
 
 let isBarrier = 1, isIndirectBranch = 1 in
 def JMPI : C166Inst<2, (outs), (ins GPR:$rs), "JMPI\tcc_UC, [$rs]",
@@ -598,6 +644,8 @@ def JBb  : C166Inst<4, (outs), (ins bitsym:$bit, brtarget:$dst),
                     "JB\t$bit, $dst", []>;
 def JNBb : C166Inst<4, (outs), (ins bitsym:$bit, brtarget:$dst),
                     "JNB\t$bit, $dst", []>;
+def BCMPrr : C166Inst<4, (outs), (ins GPR:$r, imm16:$b1, imm16:$b2),
+                      "BCMP\t$r.$b1, $r.$b2", []>;
 def JBr  : C166Inst<4, (outs), (ins GPR:$r, imm16:$n, brtarget:$dst),
                     "JB\t$r.$n, $dst", []>;
 def JNBr : C166Inst<4, (outs), (ins GPR:$r, imm16:$n, brtarget:$dst),

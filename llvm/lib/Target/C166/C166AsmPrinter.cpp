@@ -97,6 +97,7 @@ private:
   // A branch on the overflow of the SADDO/SSUBO just printed, which is
   // printed as JMP cc_V / cc_NV on the flags of its ADD or SUB.
   const MachineInstr *OverflowBranch = nullptr;
+  void overflowBit(const MachineInstr *MI, unsigned OvIdx);
   unsigned OverflowCond = 0;
   void emitLineMarker(const MachineInstr *MI);
 };
@@ -499,6 +500,52 @@ static unsigned highestGPR(const MachineFunction &MF) {
   return Max;
 }
 
+/// After the ADD (ADD, ADDC) of a SADDO pseudo: its overflow, operand
+/// OvIdx, as 0 or 1 (MOV ov, #0; BMOV ov.0, V; MOV leaves V alone). When
+/// the only use is a branch on it right after, that branch is printed as
+/// JMP cc_V / cc_NV instead and the 0/1 is not made.
+void C166AsmPrinter::overflowBit(const MachineInstr *MI, unsigned OvIdx) {
+  Register Ov = MI->getOperand(OvIdx).getReg();
+  // MOVs between leave V alone.
+  const MachineInstr *Next = MI->getNextNode();
+  while (Next && (Next->isDebugInstr() ||
+                  (isMove(Next->getOpcode()) && !writes(Next, Ov))))
+    Next = Next->getNextNode();
+  // BRCC ov, #0 or #1, NE/EQ, or JB/JNB ov.0.
+  auto IsTest = [&](const MachineInstr *B) {
+    if (B->getOpcode() == C166::BRCCri)
+      return B->getOperand(0).getReg() == Ov && B->getOperand(1).isImm() &&
+             (B->getOperand(1).getImm() == 0 ||
+              B->getOperand(1).getImm() == 1) &&
+             (B->getOperand(2).getImm() == C166CC::NE ||
+              B->getOperand(2).getImm() == C166CC::EQ);
+    if (B->getOpcode() == C166::JBr || B->getOpcode() == C166::JNBr)
+      return B->getOperand(0).getReg() == Ov && B->getOperand(1).getImm() == 0;
+    return false;
+  };
+  if (Next && IsTest(Next) &&
+      none_of(MI->getParent()->successors(),
+              [&](const MachineBasicBlock *S) { return S->isLiveIn(Ov); })) {
+    bool LaterUse = false;
+    for (const MachineInstr *I = Next->getNextNode(); I; I = I->getNextNode())
+      LaterUse |= I->readsRegister(Ov, nullptr);
+    if (!LaterUse) {
+      OverflowBranch = Next;
+      bool OnSet = Next->getOpcode() == C166::JBr ||
+                   (Next->getOpcode() == C166::BRCCri &&
+                    (Next->getOperand(2).getImm() == C166CC::NE) ==
+                        (Next->getOperand(1).getImm() == 0));
+      OverflowCond = OnSet ? C166CC::V : C166CC::NV;
+      return;
+    }
+  }
+  MCOperand OvOp = lowerOperand(MI->getOperand(OvIdx));
+  emit(C166::MOVri, {OvOp, MCOperand::createImm(0)});
+  emit(C166::BMOVrb, {OvOp, MCOperand::createExpr(MCSymbolRefExpr::create(
+                                OutContext.getOrCreateSymbol("V"),
+                                OutContext))});
+}
+
 bool C166AsmPrinter::expandPseudo(const MachineInstr *MI) {
   auto Op = [&](unsigned I) { return lowerOperand(MI->getOperand(I)); };
   switch (MI->getOpcode()) {
@@ -512,6 +559,13 @@ bool C166AsmPrinter::expandPseudo(const MachineInstr *MI) {
   }
   case C166::BANKOUT:
     OutStreamer->emitRawText("\tPOP\tCP");
+    return true;
+  case C166::JBr:
+  case C166::JNBr:
+    if (MI != OverflowBranch)
+      return false;
+    OverflowBranch = nullptr;
+    emit(C166::JMPcc, {MCOperand::createImm(OverflowCond), Op(2)});
     return true;
   case C166::BRCCrr:
   case C166::BRCCri: {
@@ -669,35 +723,15 @@ bool C166AsmPrinter::expandPseudo(const MachineInstr *MI) {
   case C166::SSUBO: {
     bool Add = MI->getOpcode() == C166::SADDO;
     emit(Add ? C166::ADDrr : C166::SUBrr, {Op(0), Op(0), Op(3)});
-    // A branch on the overflow right after, where nothing else needs it:
-    // JMP cc_V on the flags of the ADD.
-    Register Ov = MI->getOperand(1).getReg();
-    // MOVs between leave V alone.
-    const MachineInstr *Next = MI->getNextNode();
-    while (Next && (Next->isDebugInstr() ||
-                    (isMove(Next->getOpcode()) && !writes(Next, Ov))))
-      Next = Next->getNextNode();
-    if (Next && Next->getOpcode() == C166::BRCCri &&
-        Next->getOperand(0).getReg() == Ov && Next->getOperand(1).isImm() &&
-        Next->getOperand(1).getImm() == 0 &&
-        (Next->getOperand(2).getImm() == C166CC::NE ||
-         Next->getOperand(2).getImm() == C166CC::EQ) &&
-        none_of(MI->getParent()->successors(),
-                [&](const MachineBasicBlock *S) { return S->isLiveIn(Ov); })) {
-      bool LaterUse = false;
-      for (const MachineInstr *I = Next->getNextNode(); I; I = I->getNextNode())
-        LaterUse |= I->readsRegister(Ov, nullptr);
-      if (!LaterUse) {
-        OverflowBranch = Next;
-        OverflowCond =
-            Next->getOperand(2).getImm() == C166CC::NE ? C166CC::V : C166CC::NV;
-        return true;
-      }
-    }
-    emit(C166::MOVri, {Op(1), MCOperand::createImm(0)});
-    emit(C166::BMOVrb, {Op(1), MCOperand::createExpr(MCSymbolRefExpr::create(
-                                    OutContext.getOrCreateSymbol("V"),
-                                    OutContext))});
+    overflowBit(MI, 1);
+    return true;
+  }
+  case C166::SADDO32:
+  case C166::SSUBO32: {
+    bool Add = MI->getOpcode() == C166::SADDO32;
+    emit(Add ? C166::ADDrr : C166::SUBrr, {Op(0), Op(0), Op(5)});
+    emit(Add ? C166::ADDCrr : C166::SUBCrr, {Op(1), Op(6)});
+    overflowBit(MI, 2);
     return true;
   }
   case C166::ADD32ri:
@@ -714,6 +748,26 @@ bool C166AsmPrinter::expandPseudo(const MachineInstr *MI) {
     emit(Add ? C166::ADDCri : C166::SUBCri, {Op(1), Imm(5)});
     return true;
   }
+  case C166::MUL32:
+  case C166::MULU32: {
+    emit(MI->getOpcode() == C166::MUL32 ? C166::MULrr : C166::MULUrr,
+         {Op(2), Op(3)});
+    if (!MI->getOperand(0).isDead())
+      emit(C166::MOVfromMDL, {Op(0)});
+    if (!MI->getOperand(1).isDead())
+      emit(C166::MOVfromMDH, {Op(1)});
+    return true;
+  }
+  case C166::BCMPBR:
+    emit(C166::BCMPrr, {Op(0), Op(1), Op(2)});
+    emit(C166::JMPcc, {Op(3), Op(4)});
+    return true;
+  case C166::MULBRZ:
+  case C166::MULUBRZ:
+    emit(MI->getOpcode() == C166::MULBRZ ? C166::MULrr : C166::MULUrr,
+         {Op(0), Op(1)});
+    emit(C166::JMPcc, {Op(2), Op(3)});
+    return true;
   case C166::MUL16:
   case C166::MULHS16:
   case C166::MULHU16: {

@@ -18,6 +18,8 @@ add_llvm_target(C166CodeGen
   C166InstrInfo.cpp
   C166ISelDAGToDAG.cpp
   C166ISelLowering.cpp
+  C166FlagBranches.cpp
+  C166OverflowSelect.cpp
   C166RegisterInfo.cpp
   C166SelectionDAGInfo.cpp
   C166Subtarget.cpp

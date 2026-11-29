@@ -180,7 +180,14 @@ public:
       addPass(new C166NearVAList());
       addPass(createInferAddressSpacesPass(0));
     }
+    if (getOptLevel() != CodeGenOptLevel::None)
+      addPass(createC166OverflowSelect());
     TargetPassConfig::addIRPasses();
+  }
+
+  void addPreRegAlloc() override {
+    if (getOptLevel() != CodeGenOptLevel::None)
+      addPass(createC166FlagBranches());
   }
 
   bool addInstSelector() override {

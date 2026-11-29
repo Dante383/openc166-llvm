@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "C166ISelLowering.h"
+#include "llvm/Support/KnownBits.h"
 #include "C166.h"
 #include "C166Globals.h"
 #include "C166MachineFunctionInfo.h"
@@ -179,13 +180,18 @@ C166TargetLowering::C166TargetLowering(const TargetMachine &TM,
     setOperationAction(Op, MVT::i32, Custom);
   setOperationAction(ISD::SADDO, MVT::i16, Custom);
   setOperationAction(ISD::SSUBO, MVT::i16, Custom);
+  // 32 bits: ADD + ADDC (SUB + SUBC), then the V flag, which ADDC sets for
+  // the whole operation, rather than the overflow worked out from signs.
+  setOperationAction(ISD::SADDO, MVT::i32, Custom);
+  setOperationAction(ISD::SSUBO, MVT::i32, Custom);
 
   setOperationAction(ISD::SIGN_EXTEND_INREG, MVT::i1, Expand);
 
   // MUL leaves both halves in MDH:MDL, DIV both quotient and remainder;
-  // the pseudo instructions read one of them.
-  setOperationAction(ISD::SMUL_LOHI, MVT::i16, Expand);
-  setOperationAction(ISD::UMUL_LOHI, MVT::i16, Expand);
+  // the pseudo instructions read one of them, or both (MUL32, MULU32: a
+  // 16x16->32 multiply is one MUL/MULU).
+  setOperationAction(ISD::SMUL_LOHI, MVT::i16, Legal);
+  setOperationAction(ISD::UMUL_LOHI, MVT::i16, Legal);
   setOperationAction(ISD::SDIVREM, MVT::i16, Expand);
   setOperationAction(ISD::UDIVREM, MVT::i16, Expand);
 
@@ -1057,6 +1063,27 @@ std::pair<SDValue, SDValue> C166::nearToFar(SDValue P, SelectionDAG &DAG,
   return {Off, Seg};
 }
 
+/// The overflow results of SADDO/SSUBO are 0 or 1.
+void C166TargetLowering::computeKnownBitsForTargetNode(
+    const SDValue Op, KnownBits &Known, const APInt &DemandedElts,
+    const SelectionDAG &DAG, unsigned Depth) const {
+  Known.resetAll();
+  switch (Op.getOpcode()) {
+  case C166ISD::SADDO:
+  case C166ISD::SSUBO:
+    if (Op.getResNo() == 1)
+      Known.Zero.setBitsFrom(1);
+    break;
+  case C166ISD::SADDO32:
+  case C166ISD::SSUBO32:
+    if (Op.getResNo() == 2)
+      Known.Zero.setBitsFrom(1);
+    break;
+  default:
+    break;
+  }
+}
+
 void C166TargetLowering::ReplaceNodeResults(SDNode *N,
                                             SmallVectorImpl<SDValue> &Results,
                                             SelectionDAG &DAG) const {
@@ -1088,6 +1115,21 @@ void C166TargetLowering::ReplaceNodeResults(SDNode *N,
     Results.push_back(DAG.getNode(
         ISD::BUILD_PAIR, DL, MVT::i32, Part(Page ? C166::MO_POF : C166::MO_SOF),
         Part(Page ? C166::MO_PAG : C166::MO_SEG)));
+    return;
+  }
+  case ISD::SADDO:
+  case ISD::SSUBO: {
+    SDLoc DL(N);
+    auto [ALo, AHi] = DAG.SplitScalar(N->getOperand(0), DL, MVT::i16, MVT::i16);
+    auto [BLo, BHi] = DAG.SplitScalar(N->getOperand(1), DL, MVT::i16, MVT::i16);
+    SDValue R = DAG.getNode(N->getOpcode() == ISD::SADDO ? C166ISD::SADDO32
+                                                         : C166ISD::SSUBO32,
+                            DL, DAG.getVTList(MVT::i16, MVT::i16, MVT::i16),
+                            ALo, AHi, BLo, BHi);
+    Results.push_back(DAG.getNode(ISD::BUILD_PAIR, DL, MVT::i32, R.getValue(0),
+                                  R.getValue(1)));
+    Results.push_back(
+        DAG.getZExtOrTrunc(R.getValue(2), DL, N->getValueType(1)));
     return;
   }
   case ISD::UADDSAT:
