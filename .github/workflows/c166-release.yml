@@ -14,14 +14,14 @@ on:
     inputs:
       openc166:
         description: openc166 tag or branch to bundle
-        default: v0.7.3
+        default: v0.7.4
 
 permissions:
   contents: read
 
 env:
   # openc166 for tag pushes; change it with the release that needs another.
-  OPENC166_REF: ${{ inputs.openc166 || 'v0.7.3' }}
+  OPENC166_REF: ${{ inputs.openc166 || 'v0.7.4' }}
 
 jobs:
   package:
