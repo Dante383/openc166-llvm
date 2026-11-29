@@ -142,6 +142,8 @@ def cccode : Operand<i16> {
 }
 
 def addr : ComplexPattern<iPTR, 2, "SelectAddr", [frameindex], []>;
+// The offset word of a _far/_huge access: a register plus a constant.
+def faraddr : ComplexPattern<i16, 2, "SelectFarAddr", [], []>;
 
 // A bit used by its A166 name (IEN, P2.3): _sfrbit and _atbit()
 // declarations, recognised by isBitGlobal (C166Globals.h).
@@ -484,19 +486,21 @@ def BMOVNa : C166Inst<4, (outs), (ins absaddr:$addr, imm16:$n),
 }
 
 // Through _huge (EXTS Rseg, #1) and _far (EXTP Rpage, #1) pointers. One
-// pseudo each, printed as the EXTS/EXTP sequence.
+// pseudo each, printed as the EXTS/EXTP sequence; the offset is [Rw] or
+// [Rw+#data16] (16-bit, as the offset word itself is), and consecutive
+// accesses with one segment share an EXTS.
 let Defs = [PSW] in {
 let mayLoad = 1 in {
 foreach sp = ["h", "f"] in {
-  def FLD#sp#w   : C166Pseudo<(outs GPR:$rd), (ins GPR:$off, GPR:$seg), "", []>;
-  def FLD#sp#bz  : C166Pseudo<(outs GPRL:$rd), (ins GPR:$off, GPR:$seg), "", []>;
-  def FLD#sp#bs  : C166Pseudo<(outs GPRL:$rd), (ins GPR:$off, GPR:$seg), "", []>;
+  def FLD#sp#w   : C166Pseudo<(outs GPR:$rd), (ins memop:$off, GPR:$seg), "", []>;
+  def FLD#sp#bz  : C166Pseudo<(outs GPRL:$rd), (ins memop:$off, GPR:$seg), "", []>;
+  def FLD#sp#bs  : C166Pseudo<(outs GPRL:$rd), (ins memop:$off, GPR:$seg), "", []>;
 }
 }
 let mayStore = 1 in {
 foreach sp = ["h", "f"] in {
-  def FST#sp#w : C166Pseudo<(outs), (ins GPR:$v, GPR:$off, GPR:$seg), "", []>;
-  def FST#sp#b : C166Pseudo<(outs), (ins GPRL:$v, GPR:$off, GPR:$seg), "", []>;
+  def FST#sp#w : C166Pseudo<(outs), (ins GPR:$v, memop:$off, GPR:$seg), "", []>;
+  def FST#sp#b : C166Pseudo<(outs), (ins GPRL:$v, memop:$off, GPR:$seg), "", []>;
 }
 }
 }
@@ -536,20 +540,20 @@ def : Pat<(C166farsta GPR:$v, tglobaladdr:$g, (i16 1)),
           (FSTAfw GPR:$v, tglobaladdr:$g)>;
 def : Pat<(C166farsta GPR:$v, tglobaladdr:$g, (i16 3)),
           (FSTAfb GPR:$v, tglobaladdr:$g)>;
-def : Pat<(C166farld GPR:$o, GPR:$s, (i16 0)), (FLDhw GPR:$o, GPR:$s)>;
-def : Pat<(C166farld GPR:$o, GPR:$s, (i16 2)), (FLDhbz GPR:$o, GPR:$s)>;
-def : Pat<(C166farld GPR:$o, GPR:$s, (i16 4)), (FLDhbs GPR:$o, GPR:$s)>;
-def : Pat<(C166farld GPR:$o, GPR:$s, (i16 1)), (FLDfw GPR:$o, GPR:$s)>;
-def : Pat<(C166farld GPR:$o, GPR:$s, (i16 3)), (FLDfbz GPR:$o, GPR:$s)>;
-def : Pat<(C166farld GPR:$o, GPR:$s, (i16 5)), (FLDfbs GPR:$o, GPR:$s)>;
-def : Pat<(C166farst GPR:$v, GPR:$o, GPR:$s, (i16 0)),
-          (FSThw GPR:$v, GPR:$o, GPR:$s)>;
-def : Pat<(C166farst GPR:$v, GPR:$o, GPR:$s, (i16 2)),
-          (FSThb GPR:$v, GPR:$o, GPR:$s)>;
-def : Pat<(C166farst GPR:$v, GPR:$o, GPR:$s, (i16 1)),
-          (FSTfw GPR:$v, GPR:$o, GPR:$s)>;
-def : Pat<(C166farst GPR:$v, GPR:$o, GPR:$s, (i16 3)),
-          (FSTfb GPR:$v, GPR:$o, GPR:$s)>;
+def : Pat<(C166farld faraddr:$o, GPR:$s, (i16 0)), (FLDhw faraddr:$o, GPR:$s)>;
+def : Pat<(C166farld faraddr:$o, GPR:$s, (i16 2)), (FLDhbz faraddr:$o, GPR:$s)>;
+def : Pat<(C166farld faraddr:$o, GPR:$s, (i16 4)), (FLDhbs faraddr:$o, GPR:$s)>;
+def : Pat<(C166farld faraddr:$o, GPR:$s, (i16 1)), (FLDfw faraddr:$o, GPR:$s)>;
+def : Pat<(C166farld faraddr:$o, GPR:$s, (i16 3)), (FLDfbz faraddr:$o, GPR:$s)>;
+def : Pat<(C166farld faraddr:$o, GPR:$s, (i16 5)), (FLDfbs faraddr:$o, GPR:$s)>;
+def : Pat<(C166farst GPR:$v, faraddr:$o, GPR:$s, (i16 0)),
+          (FSThw GPR:$v, faraddr:$o, GPR:$s)>;
+def : Pat<(C166farst GPR:$v, faraddr:$o, GPR:$s, (i16 2)),
+          (FSThb GPR:$v, faraddr:$o, GPR:$s)>;
+def : Pat<(C166farst GPR:$v, faraddr:$o, GPR:$s, (i16 1)),
+          (FSTfw GPR:$v, faraddr:$o, GPR:$s)>;
+def : Pat<(C166farst GPR:$v, faraddr:$o, GPR:$s, (i16 3)),
+          (FSTfb GPR:$v, faraddr:$o, GPR:$s)>;
 
 //===----------------------------------------------------------------------===//
 // Multiply and divide through MDH:MDL. Each is one pseudo instruction until

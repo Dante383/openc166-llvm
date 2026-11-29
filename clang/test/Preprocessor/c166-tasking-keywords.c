@@ -16,6 +16,7 @@
 // CHECK: #define _interrupt(number)
 // CHECK: #define _near
 // CHECK: #define _sfr extern volatile unsigned int __attribute__((address_space(4), section(".c166.sfr")))
+// CHECK: #define _shuge __attribute__((address_space(5)))
 // CHECK: #define _system __attribute__((address_space(4)))
 
 #ifdef XNEAR

@@ -31,6 +31,7 @@ public:
   void Select(SDNode *N) override;
 
   bool SelectAddr(SDValue Addr, SDValue &Base, SDValue &Offset);
+  bool SelectFarAddr(SDValue Addr, SDValue &Base, SDValue &Offset);
   bool tryRMW(StoreSDNode *St);
 
 #include "C166GenDAGISel.inc"
@@ -204,6 +205,23 @@ bool C166DAGToDAGISel::tryRMW(StoreSDNode *St) {
     return true;
   }
   return false;
+}
+
+/// The offset word of a _far/_huge access as [Rw+#data16]: the sum wraps
+/// at 16 bits either way, and EXTS/EXTP supply the segment or page.
+bool C166DAGToDAGISel::SelectFarAddr(SDValue Addr, SDValue &Base,
+                                     SDValue &Offset) {
+  SDLoc DL(Addr);
+  if (CurDAG->isBaseWithConstantOffset(Addr) &&
+      !isa<ConstantSDNode>(Addr.getOperand(0))) {
+    Base = Addr.getOperand(0);
+    Offset = CurDAG->getTargetConstant(
+        Addr.getConstantOperandVal(1) & 0xFFFF, DL, MVT::i16);
+    return true;
+  }
+  Base = Addr;
+  Offset = CurDAG->getTargetConstant(0, DL, MVT::i16);
+  return true;
 }
 
 /// [Rw+#data16]: a register (or a stack object) plus a constant or a

@@ -23,6 +23,7 @@
 #include "llvm/CodeGen/AsmPrinter.h"
 #include "llvm/BinaryFormat/ELF.h"
 #include "llvm/CodeGen/MachineInstr.h"
+#include "llvm/CodeGen/TargetRegisterInfo.h"
 #include "llvm/CodeGen/TargetLoweringObjectFileImpl.h"
 #include "llvm/IR/DebugInfoMetadata.h"
 #include "llvm/IR/GlobalAlias.h"
@@ -35,6 +36,7 @@
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/Support/Compiler.h"
 #include <map>
+#include <optional>
 #include <set>
 #include <vector>
 
@@ -55,6 +57,9 @@ class C166AsmPrinter : public AsmPrinter {
   /// The last instruction written changed CP (SCXT CP): the next may not
   /// use a GPR.
   bool CPChanged = false;
+  /// How many of the _far/_huge accesses that follow the last EXTS/EXTP
+  /// written it still covers.
+  unsigned ExtCovered = 0;
   /// The source position of the last line marker written.
   const DIFile *MarkerFile = nullptr;
   unsigned MarkerLine = 0;
@@ -84,6 +89,7 @@ public:
 
 private:
   MCSymbol *symbolFor(const GlobalValue *GV);
+  void emitFarExt(const MachineInstr *MI);
   MCOperand lowerOperand(const MachineOperand &MO);
   bool isNearData(const GlobalValue *GV) const;
   // Lowering the operands of a bit instruction (BSET, JB, ...).
@@ -603,6 +609,63 @@ void C166AsmPrinter::overflowBit(const MachineInstr *MI, unsigned OvIdx) {
                                 OutContext))});
 }
 
+namespace {
+/// A load or store through a _far/_huge pointer (FLD*, FST*): whether it
+/// is EXTP rather than EXTS, its segment or page register, and how many
+/// instructions it prints (a byte load extends after the MOVB).
+struct FarAccess {
+  bool Far;
+  Register Seg;
+  unsigned Count;
+};
+std::optional<FarAccess> farAccess(const MachineInstr &MI) {
+  switch (MI.getOpcode()) {
+  case C166::FLDhw: case C166::FSThw: case C166::FSThb:
+    return FarAccess{false, MI.getOperand(3).getReg(), 1};
+  case C166::FLDfw: case C166::FSTfw: case C166::FSTfb:
+    return FarAccess{true, MI.getOperand(3).getReg(), 1};
+  case C166::FLDhbz: case C166::FLDhbs:
+    return FarAccess{false, MI.getOperand(3).getReg(), 2};
+  case C166::FLDfbz: case C166::FLDfbs:
+    return FarAccess{true, MI.getOperand(3).getReg(), 2};
+  default:
+    return std::nullopt;
+  }
+}
+} // namespace
+
+/// EXTS Rseg, #n (EXTP Rpag, #n) before a _far/_huge access, unless an
+/// earlier one covers it. It covers the accesses right after it with the
+/// same register, as long as none of them changes it and the last one is
+/// at most the fourth instruction.
+void C166AsmPrinter::emitFarExt(const MachineInstr *MI) {
+  if (ExtCovered) {
+    --ExtCovered;
+    return;
+  }
+  const TargetRegisterInfo *TRI = MF->getSubtarget().getRegisterInfo();
+  FarAccess A = *farAccess(*MI);
+  unsigned N = 1, Used = A.Count;
+  const MachineInstr *Prev = MI;
+  for (const MachineInstr *Next = MI->getNextNode(); Next;
+       Next = Next->getNextNode()) {
+    if (Next->isMetaInstruction())
+      continue;
+    std::optional<FarAccess> B = farAccess(*Next);
+    if (!B || B->Far != A.Far || B->Seg != A.Seg || Used + 1 > 4)
+      break;
+    // A load into the segment register ends the run.
+    if (Prev->mayLoad() && TRI->regsOverlap(Prev->getOperand(0).getReg(), A.Seg))
+      break;
+    N = Used + 1;
+    Used += B->Count;
+    ++ExtCovered;
+    Prev = Next;
+  }
+  emit(A.Far ? C166::EXTPr : C166::EXTSr,
+       {lowerOperand(MI->getOperand(3)), MCOperand::createImm(N)});
+}
+
 bool C166AsmPrinter::expandPseudo(const MachineInstr *MI) {
   auto Op = [&](unsigned I) { return lowerOperand(MI->getOperand(I)); };
   switch (MI->getOpcode()) {
@@ -664,12 +727,11 @@ bool C166AsmPrinter::expandPseudo(const MachineInstr *MI) {
   case C166::FLDhw: case C166::FLDhbz: case C166::FLDhbs:
   case C166::FLDfw: case C166::FLDfbz: case C166::FLDfbs: {
     unsigned Opc = MI->getOpcode();
-    bool Far = Opc == C166::FLDfw || Opc == C166::FLDfbz || Opc == C166::FLDfbs;
-    emit(Far ? C166::EXTPr : C166::EXTSr, {Op(2), MCOperand::createImm(1)});
+    emitFarExt(MI);
     if (Opc == C166::FLDhw || Opc == C166::FLDfw) {
-      emit(C166::MOVrind, {Op(0), Op(1)});
+      emit(C166::MOVrm, {Op(0), Op(1), Op(2)});
     } else {
-      emit(C166::MOVBrind, {Op(0), Op(1)});
+      emit(C166::MOVBrm, {Op(0), Op(1), Op(2)});
       bool Signed = Opc == C166::FLDhbs || Opc == C166::FLDfbs;
       emit(Signed ? C166::MOVBS : C166::MOVBZ, {Op(0), Op(0)});
     }
@@ -716,10 +778,9 @@ bool C166AsmPrinter::expandPseudo(const MachineInstr *MI) {
   }
   case C166::FSThw: case C166::FSThb: case C166::FSTfw: case C166::FSTfb: {
     unsigned Opc = MI->getOpcode();
-    bool Far = Opc == C166::FSTfw || Opc == C166::FSTfb;
-    emit(Far ? C166::EXTPr : C166::EXTSr, {Op(2), MCOperand::createImm(1)});
+    emitFarExt(MI);
     bool Word = Opc == C166::FSThw || Opc == C166::FSTfw;
-    emit(Word ? C166::MOVind : C166::MOVBind, {Op(1), Op(0)});
+    emit(Word ? C166::MOVmr : C166::MOVBmr, {Op(1), Op(2), Op(0)});
     return true;
   }
   case C166::MOVBZrpi:
@@ -1017,9 +1078,11 @@ void C166AsmPrinter::emitFarVariable(const GlobalVariable *GV) {
   Align Alignment = getGVAlignment(GV, DL);
   // In the huge model _huge and unqualified variables may be over 64 KB:
   // XDATA and XCONST sections.
-  std::string P = GV->getAddressSpace() == 1 ? ".c166.f"
-                  : C166::hugeModel(TM)     ? ".c166.x"
-                                            : ".c166.h";
+  // _shuge ones (address space 5) are within a segment: HDATA/HCONST.
+  unsigned AS = GV->getAddressSpace();
+  std::string P = AS == 1                        ? ".c166.f"
+                  : C166::hugeModel(TM) && AS != 5 ? ".c166.x"
+                                                   : ".c166.h";
   bool Zero = GV->getInitializer()->isNullValue();
   auto Switch = [&](const std::string &Name) {
     OutStreamer->switchSection(

@@ -79,12 +79,12 @@ void C166TargetInfo::getTargetDefines(const LangOptions &Opts,
   Builder.defineMacro("_system", "__attribute__((address_space(4)))");
   Builder.defineMacro("_iram", "__attribute__((address_space(4)))");
   Builder.defineMacro("_bita", "__attribute__((address_space(4)))");
-  // _far and _huge pointers, address spaces 1 and 2 (32-bit). _shuge
-  // objects may be larger than 64 KB; huge pointer arithmetic is 32-bit, so
-  // it is the same as _huge here.
+  // _far and _huge pointers, address spaces 1 and 2 (32-bit, arithmetic on
+  // all 32 bits). _shuge, address space 5: the same layout, for objects
+  // within one segment, so arithmetic on the 16-bit segment offset.
   Builder.defineMacro("_far", "__attribute__((address_space(1)))");
   Builder.defineMacro("_huge", "__attribute__((address_space(2)))");
-  Builder.defineMacro("_shuge", "__attribute__((address_space(2)))");
+  Builder.defineMacro("_shuge", "__attribute__((address_space(5)))");
   Builder.defineMacro("_xnear", "_Pragma(\"GCC error \\\"_xnear is not "
                                 "supported\\\"\")");
 }

@@ -107,25 +107,25 @@ public:
     return Feature == "c166";
   }
 
-  // _far is address space 1 (page offset, page number) and _huge/_shuge
-  // address space 2 (segment offset, segment): 32-bit pointers, low word
-  // first, as in TASKING C166.
-  // Address spaces: 1 _far, 2 _huge, 3 far functions (32-bit); 4 near
-  // (16-bit): the stack, SFRs, bits. The default one is near or far by the
-  // model.
+  // _far is address space 1, _huge 2 and _shuge 5: 32-bit pointers, low
+  // word first (segment offset, segment; see the back end for _far).
+  // Address spaces: 1 _far, 2 _huge, 3 far functions, 5 _shuge (32-bit);
+  // 4 near (16-bit): the stack, SFRs, bits. The default one is near or far
+  // by the model.
   static unsigned targetAS(LangAS AS) {
     return isTargetAddressSpace(AS) ? toTargetAddressSpace(AS) : 0;
   }
   bool isFar(LangAS AS) const {
     unsigned N = targetAS(AS);
-    return N == 1 || N == 2 || N == 3 || (N == 0 && farData());
+    return N == 1 || N == 2 || N == 3 || N == 5 || (N == 0 && farData());
   }
   uint64_t getPointerWidthV(LangAS AS) const override {
     return isFar(AS) ? 32 : 16;
   }
   uint64_t getPointerAlignV(LangAS AS) const override { return 16; }
+  // A _shuge object is within one segment: differences fit an int.
   IntType getPtrDiffTypeV(LangAS AS) const override {
-    return isFar(AS) ? SignedLong : SignedInt;
+    return isFar(AS) && targetAS(AS) != 5 ? SignedLong : SignedInt;
   }
 
   // A near pointer converts to a far one; all far data pointers (_far,

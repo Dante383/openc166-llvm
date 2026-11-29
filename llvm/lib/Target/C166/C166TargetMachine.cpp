@@ -11,10 +11,14 @@
 #include "C166MachineFunctionInfo.h"
 #include "TargetInfo/C166TargetInfo.h"
 #include "C166Globals.h"
+#include "C166TargetTransformInfo.h"
+#include "llvm/Analysis/Utils/Local.h"
+#include "llvm/Transforms/Utils/Local.h"
 #include "llvm/CodeGen/Passes.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/IntrinsicInst.h"
+#include "llvm/IR/PatternMatch.h"
 #include "llvm/Transforms/Scalar.h"
 #include "llvm/CodeGen/TargetLoweringObjectFileImpl.h"
 #include "llvm/CodeGen/TargetPassConfig.h"
@@ -163,6 +167,108 @@ public:
 };
 char C166NearVAList::ID = 0;
 
+/// Far address arithmetic before instruction selection.
+///
+/// _shuge pointers (address space 5) point into one segment: their
+/// arithmetic is on the 16-bit segment offset only, the segment stays. The
+/// data layout gives them a 16-bit index, but the SelectionDAG would add
+/// the offset to all 32 bits (ADD/ADDC); here each GEP becomes the add on
+/// the low word. Runs after CodeGenPrepare, which makes GEPs of its own.
+class C166ShugeArith : public FunctionPass {
+public:
+  static char ID;
+  C166ShugeArith() : FunctionPass(ID) {}
+  StringRef getPassName() const override {
+    return "C166 _shuge pointer arithmetic";
+  }
+  void getAnalysisUsage(AnalysisUsage &AU) const override {
+    AU.setPreservesCFG();
+  }
+
+  /// A far address made from a page and page offset as _mkfp does it:
+  /// (P >> 2) << 16 | Lo, Lo = P << 14 | O & 3FFFH.
+  static bool matchPageAddress(Value *V, Value *&P, Value *&O, Value *&Lo,
+                               uint64_t &Mask) {
+    using namespace PatternMatch;
+    Value *X;
+    if (!match(V, m_c_Or(m_Shl(m_ZExt(m_LShr(m_Value(P), m_SpecificInt(2))),
+                               m_SpecificInt(16)),
+                         m_ZExt(m_Value(Lo)))) ||
+        !P->getType()->isIntegerTy(16) || !Lo->getType()->isIntegerTy(16))
+      return false;
+    const APInt *M;
+    return match(Lo, m_c_Or(m_Shl(m_Specific(P), m_SpecificInt(14)),
+                            m_Value(X))) &&
+           match(X, m_And(m_Value(O), m_APInt(M))) && M->ule(0x3FFF) &&
+           ((Mask = M->getZExtValue()), true);
+  }
+
+  /// The address of a load or store through such a pointer made again
+  /// right before it, so that the SelectionDAG sees all of it and reads with
+  /// EXTP P (see C166TargetLowering::PerformDAGCombine).
+  static bool remakePageAddress(Instruction &I) {
+    Value *Ptr = getLoadStorePointerOperand(&I);
+    auto *Cast = dyn_cast_or_null<IntToPtrInst>(Ptr);
+    Value *P, *O, *Lo;
+    uint64_t Mask;
+    if (!Cast || !matchPageAddress(Cast->getOperand(0), P, O, Lo, Mask))
+      return false;
+    // Not where the segment offset is used for more than addresses: it is
+    // made anyway then, and P and O would be kept as well.
+    auto AddressOnly = [](Value *V) {
+      return all_of(V->users(), [](User *Z) {
+        return isa<ZExtInst>(Z) && all_of(Z->users(), [](User *Or) {
+                 return all_of(Or->users(),
+                               [](User *C) { return isa<IntToPtrInst>(C); });
+               });
+      });
+    };
+    if (!AddressOnly(Lo))
+      return false;
+    IRBuilder<> B(&I);
+    Type *I32 = B.getInt32Ty();
+    Value *Seg = B.CreateShl(B.CreateZExt(B.CreateLShr(P, 2), I32), 16);
+    Value *Sof = B.CreateOr(B.CreateShl(P, 14), B.CreateAnd(O, Mask));
+    Value *NewP = B.CreateIntToPtr(B.CreateOr(Seg, B.CreateZExt(Sof, I32)),
+                                   Ptr->getType());
+    I.replaceUsesOfWith(Ptr, NewP);
+    RecursivelyDeleteTriviallyDeadInstructions(Ptr);
+    return true;
+  }
+
+  bool runOnFunction(Function &F) override {
+    const DataLayout &DL = F.getDataLayout();
+    bool Changed = false;
+    SmallVector<Instruction *, 16> Accesses;
+    for (Instruction &I : instructions(F))
+      if (isa<LoadInst>(I) || isa<StoreInst>(I))
+        Accesses.push_back(&I);
+    for (Instruction *I : Accesses)
+      Changed |= remakePageAddress(*I);
+    for (Instruction &I : make_early_inc_range(instructions(F))) {
+      auto *GEP = dyn_cast<GetElementPtrInst>(&I);
+      if (!GEP || GEP->getAddressSpace() != 5 ||
+          !GEP->getType()->isPointerTy())
+        continue;
+      IRBuilder<> B(GEP);
+      Value *Off = emitGEPOffset(&B, DL, GEP);
+      Type *I16 = B.getInt16Ty(), *I32 = B.getInt32Ty();
+      Value *P = B.CreatePtrToInt(GEP->getPointerOperand(), I32);
+      Value *Lo = B.CreateAdd(B.CreateTrunc(P, I16),
+                              B.CreateSExtOrTrunc(Off, I16));
+      Value *R = B.CreateOr(B.CreateAnd(P, 0xFFFF0000u),
+                            B.CreateZExt(Lo, I32));
+      Value *NewP = B.CreateIntToPtr(R, GEP->getType());
+      NewP->takeName(GEP);
+      GEP->replaceAllUsesWith(NewP);
+      GEP->eraseFromParent();
+      Changed = true;
+    }
+    return Changed;
+  }
+};
+char C166ShugeArith::ID = 0;
+
 class C166PassConfig : public TargetPassConfig {
 public:
   C166PassConfig(C166TargetMachine &TM, PassManagerBase &PM)
@@ -185,6 +291,11 @@ public:
     TargetPassConfig::addIRPasses();
   }
 
+  void addCodeGenPrepare() override {
+    TargetPassConfig::addCodeGenPrepare();
+    addPass(new C166ShugeArith());
+  }
+
   void addPreRegAlloc() override {
     if (getOptLevel() != CodeGenOptLevel::None)
       addPass(createC166FlagBranches());
@@ -200,6 +311,11 @@ public:
 };
 
 } // namespace
+
+TargetTransformInfo
+C166TargetMachine::getTargetTransformInfo(const Function &F) const {
+  return TargetTransformInfo(std::make_unique<C166TTIImpl>(this, F));
+}
 
 TargetPassConfig *C166TargetMachine::createPassConfig(PassManagerBase &PM) {
   return new C166PassConfig(*this, PM);

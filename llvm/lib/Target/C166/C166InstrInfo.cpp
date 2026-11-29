@@ -306,11 +306,17 @@ unsigned C166InstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
   case C166::MOVBZrpi:
   case C166::MOVBSrpi:
     return 2 + 2;
+  // EXTS/EXTP (left out where an earlier one covers the access), then the
+  // access, [Rw] or [Rw+#data16].
   case C166::FLDhw: case C166::FLDfw:
-  case C166::FSThw: case C166::FSThb: case C166::FSTfw: case C166::FSTfb:
-    return 2 + 2;
-  case C166::FLDhbz: case C166::FLDhbs: case C166::FLDfbz: case C166::FLDfbs:
-    return 2 + 2 + 2;
+  case C166::FSThw: case C166::FSThb: case C166::FSTfw: case C166::FSTfb: {
+    const MachineOperand &D = MI.getOperand(2);
+    return 2 + (D.isImm() && D.getImm() == 0 ? 2 : 4);
+  }
+  case C166::FLDhbz: case C166::FLDhbs: case C166::FLDfbz: case C166::FLDfbs: {
+    const MachineOperand &D = MI.getOperand(2);
+    return 2 + (D.isImm() && D.getImm() == 0 ? 2 : 4) + 2;
+  }
   case C166::FLDAhw: case C166::FLDAhbz: case C166::FLDAhbs:
   case C166::FLDAfw: case C166::FLDAfbz: case C166::FLDAfbs:
   case C166::FSTAhw: case C166::FSTAhb: case C166::FSTAfw: case C166::FSTAfb:

@@ -39,6 +39,7 @@ add_llvm_target(C166CodeGen
   Support
   Target
   TargetParser
+  TransformUtils
 
   ADD_TO_COMPONENT
   C166

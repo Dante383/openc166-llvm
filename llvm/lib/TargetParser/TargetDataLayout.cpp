@@ -603,9 +603,10 @@ std::string Triple::computeDataLayout(StringRef ABIName) const {
     //   huge    far code, far data, objects over 64 KB (as large here)
     // Far data and _far/_huge pointers (address spaces 0, 1, 2) are 32-bit
     // segment offset and segment; address space 4 is near (16-bit): the
-    // stack, SFRs, bits; address space 3 holds far functions.
-    StringRef Common = "-p1:32:16-p2:32:16-p3:32:16-p4:16:16-i32:16-i64:16-"
-                       "f32:16-f64:16-a:8-n8:16-S16";
+    // stack, SFRs, bits; address space 3 holds far functions; _shuge
+    // pointers (5) are 32-bit with a 16-bit index, within one segment.
+    StringRef Common = "-p1:32:16-p2:32:16-p3:32:16-p4:16:16-p5:32:16:16:16-"
+                       "i32:16-i64:16-f32:16-f64:16-a:8-n8:16-S16";
     if (ABIName == "tiny")
       return ("e-m:o-p:16:16" + Common).str();
     if (ABIName == "medium")

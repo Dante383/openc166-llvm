@@ -1176,7 +1176,72 @@ std::pair<SDValue, SDValue> C166::nearToFar(SDValue P, SelectionDAG &DAG,
   return {Off, Seg};
 }
 
-/// The overflow results of SADDO/SSUBO are 0 or 1.
+/// A _far/_huge address built from a page and a page offset, as _mkfp
+/// does it (segment P >> 2, offset P << 14 | O & 3FFFH), is read with
+/// EXTP P instead: EXTP takes the page from P and the page offset from the
+/// low 14 bits of O.
+SDValue C166TargetLowering::PerformDAGCombine(SDNode *N,
+                                              DAGCombinerInfo &DCI) const {
+  SelectionDAG &DAG = DCI.DAG;
+  unsigned Opc = N->getOpcode();
+  if (Opc != C166ISD::FARLD && Opc != C166ISD::FARST)
+    return SDValue();
+  unsigned First = Opc == C166ISD::FARLD ? 1 : 2;
+  SDValue Off = N->getOperand(First), Seg = N->getOperand(First + 1);
+  uint64_t Mode = N->getConstantOperandVal(First + 2);
+  if ((Mode & 1) || Seg.getOpcode() != ISD::SRL ||
+      !isa<ConstantSDNode>(Seg.getOperand(1)) ||
+      Seg.getConstantOperandVal(1) != 2 || Off.getOpcode() != ISD::OR)
+    return SDValue();
+  SDValue Pag = Seg.getOperand(0), PofV;
+  for (unsigned I = 0; I != 2; ++I) {
+    SDValue Hi = Off.getOperand(I), Lo = Off.getOperand(1 - I);
+    if (Hi.getOpcode() != ISD::SHL || Hi.getOperand(0) != Pag ||
+        !isa<ConstantSDNode>(Hi.getOperand(1)) ||
+        Hi.getConstantOperandVal(1) != 14)
+      continue;
+    if (Lo.getOpcode() == ISD::AND && isa<ConstantSDNode>(Lo.getOperand(1)) &&
+        Lo.getConstantOperandVal(1) == 0x3FFF)
+      PofV = Lo.getOperand(0);
+    else if (DAG.computeKnownBits(Lo).countMinLeadingZeros() >= 2)
+      PofV = Lo;
+    if (PofV)
+      break;
+  }
+  if (!PofV)
+    return SDValue();
+  // Only where nothing else needs the segment offset: it would be made
+  // anyway, and P and O kept as well.
+  if (!all_of(Off->users(), [](SDNode *U) {
+        return U->getOpcode() == C166ISD::FARLD ||
+               U->getOpcode() == C166ISD::FARST;
+      }))
+    return SDValue();
+  auto *M = cast<MemSDNode>(N);
+  SmallVector<SDValue, 5> Ops(N->ops());
+  Ops[First] = PofV;
+  Ops[First + 1] = Pag;
+  Ops[First + 2] = DAG.getConstant(Mode | 1, SDLoc(N), MVT::i16);
+  SDValue New = DAG.getMemIntrinsicNode(Opc, SDLoc(N), N->getVTList(), Ops,
+                                        M->getMemoryVT(), M->getMemOperand());
+  if (Opc == C166ISD::FARST)
+    return New;
+  return DCI.CombineTo(N, New, New.getValue(1));
+}
+
+/// The overflow results of SADDO/SSUBO are 0 or 1; a byte read through a
+/// _far/_huge pointer is zero-extended (mode 2).
+unsigned C166TargetLowering::ComputeNumSignBitsForTargetNode(
+    SDValue Op, const APInt &DemandedElts, const SelectionDAG &DAG,
+    unsigned Depth) const {
+  unsigned Opc = Op.getOpcode();
+  if ((Opc == C166ISD::FARLD || Opc == C166ISD::FARLDA) &&
+      Op.getResNo() == 0 &&
+      (Op.getConstantOperandVal(Op.getNumOperands() - 1) & 6) == 4)
+    return 9;
+  return 1;
+}
+
 void C166TargetLowering::computeKnownBitsForTargetNode(
     const SDValue Op, KnownBits &Known, const APInt &DemandedElts,
     const SelectionDAG &DAG, unsigned Depth) const {
@@ -1191,6 +1256,12 @@ void C166TargetLowering::computeKnownBitsForTargetNode(
   case C166ISD::SSUBO32:
     if (Op.getResNo() == 2)
       Known.Zero.setBitsFrom(1);
+    break;
+  case C166ISD::FARLD:
+  case C166ISD::FARLDA:
+    if (Op.getResNo() == 0 &&
+        (Op.getConstantOperandVal(Op.getNumOperands() - 1) & 6) == 2)
+      Known.Zero.setBitsFrom(8);
     break;
   default:
     break;
