@@ -78,6 +78,24 @@ inline CondCode reverse(unsigned CC) {
   llvm_unreachable("unknown condition code");
 }
 
+/// The condition for CMP b, a that CC is for CMP a, b. Only the
+/// conditions of a compare have one.
+inline CondCode swap(unsigned CC) {
+  switch (CC) {
+  case EQ:  return EQ;
+  case NE:  return NE;
+  case ULT: return UGT;
+  case ULE: return UGE;
+  case UGT: return ULT;
+  case UGE: return ULE;
+  case SLT: return SGT;
+  case SLE: return SGE;
+  case SGT: return SLT;
+  case SGE: return SLE;
+  }
+  llvm_unreachable("condition without a swapped form");
+}
+
 } // namespace C166CC
 } // namespace llvm
 

@@ -51,6 +51,10 @@ def C166calls    : SDNode<"C166ISD::CALLS", SDT_C166Call,
 def C166brcc     : SDNode<"C166ISD::BRCC", SDT_C166BrCC, [SDNPHasChain]>;
 // (true value, false value, lhs, rhs, condition).
 def C166selectcc : SDNode<"C166ISD::SELECT_CC", SDT_C166SelectCC>;
+// The same on the low bytes of lhs and rhs (CMPB), for bytes compared as
+// words: the condition is the one for the bytes.
+def C166brccb     : SDNode<"C166ISD::BRCCB", SDT_C166BrCC, [SDNPHasChain]>;
+def C166selectccb : SDNode<"C166ISD::SELECT_CCB", SDT_C166SelectCC>;
 // 32-bit add/subtract on word halves: (lo, hi) of a op (lo, hi) of b.
 def SDT_C166Arith32 : SDTypeProfile<2, 4, [SDTCisVT<0, i16>, SDTCisVT<1, i16>,
                                            SDTCisVT<2, i16>, SDTCisVT<3, i16>,
@@ -595,6 +599,13 @@ def UREM16  : C166Pseudo<(outs GPR:$rd), (ins GPR:$a, GPR:$b), "",
 // Pieces of the compare-and-branch pseudo instructions, for printing.
 def CMPrr : C166Inst<2, (outs), (ins GPR:$a, GPR:$b), "CMP\t$a, $b", []>;
 def CMPri : C166Inst<4, (outs), (ins GPR:$a, imm16:$b), "CMP\t$a, #$b", []>;
+def CMPra : C166Inst<4, (outs), (ins GPR:$a, absaddr:$b), "CMP\t$a, $b", []>;
+def CMPBrr : C166Inst<2, (outs), (ins GPRLlo:$a, GPRLlo:$b), "CMPB\t$a, $b",
+                      []>;
+def CMPBri : C166Inst<4, (outs), (ins GPRLlo:$a, imm16:$b), "CMPB\t$a, #$b",
+                      []>;
+def CMPBra : C166Inst<4, (outs), (ins GPRLlo:$a, absaddr:$b), "CMPB\t$a, $b",
+                      []>;
 def JMPcc : C166Inst<4, (outs), (ins cccode:$cc, brtarget:$dst),
                      "JMP\t$cc, $dst", []>;
 
@@ -613,9 +624,28 @@ def BRCCri : C166Pseudo<(outs),
                         (ins GPR:$a, imm16:$b, cccode:$cc, brtarget:$dst), "",
                         [(C166brcc GPR:$a, imm:$b, timm:$cc, bb:$dst)]>;
 }
+// With a word in memory (CMP Rn, mem), and on the low bytes (CMPB).
+let Defs = [PSW] in {
+let mayLoad = 1 in
+def BRCCra : C166Pseudo<(outs),
+                        (ins GPR:$a, absaddr:$b, cccode:$cc, brtarget:$dst),
+                        "", []>;
+def BRCCBrr : C166Pseudo<(outs),
+                         (ins GPRL:$a, GPRL:$b, cccode:$cc, brtarget:$dst), "",
+                         [(C166brccb GPRL:$a, GPRL:$b, timm:$cc, bb:$dst)]>;
+def BRCCBri : C166Pseudo<(outs),
+                         (ins GPRL:$a, imm16:$b, cccode:$cc, brtarget:$dst), "",
+                         [(C166brccb GPRL:$a, imm:$b, timm:$cc, bb:$dst)]>;
+let mayLoad = 1 in
+def BRCCBra : C166Pseudo<(outs),
+                         (ins GPRL:$a, absaddr:$b, cccode:$cc, brtarget:$dst),
+                         "", []>;
+}
 // BCMP r.b1, r.b2 + JMP cc_N/cc_NN: whether two bits of a register differ
 // (BCMP sets N to their XOR), for (x ^ (x >> n)) & (1 << b2) (C166FlagBranches).
-let Defs = [PSW] in
+// Not duplicated into predecessors: at 8 bytes it costs more than the
+// jump it saves.
+let Defs = [PSW], isNotDuplicable = 1 in
 def BCMPBR : C166Pseudo<(outs),
                         (ins GPR:$r, imm16:$b1, imm16:$b2, cccode:$cc,
                              brtarget:$dst), "", []>;
@@ -720,6 +750,49 @@ def SELECTri : C166Pseudo<(outs GPR:$rd),
                           "",
                           [(set GPR:$rd, (C166selectcc GPR:$t, GPR:$f, GPR:$a,
                                                        imm:$b, timm:$cc))]>;
+}
+
+let usesCustomInserter = 1, Defs = [PSW] in {
+let mayLoad = 1 in
+def SELECTra : C166Pseudo<(outs GPR:$rd),
+                          (ins GPR:$t, GPR:$f, GPR:$a, absaddr:$b, cccode:$cc),
+                          "", []>;
+def SELECTBrr : C166Pseudo<(outs GPR:$rd),
+                           (ins GPR:$t, GPR:$f, GPRL:$a, GPRL:$b, cccode:$cc),
+                           "",
+                           [(set GPR:$rd, (C166selectccb GPR:$t, GPR:$f,
+                                               GPRL:$a, GPRL:$b, timm:$cc))]>;
+def SELECTBri : C166Pseudo<(outs GPR:$rd),
+                           (ins GPR:$t, GPR:$f, GPRL:$a, imm16:$b, cccode:$cc),
+                           "",
+                           [(set GPR:$rd, (C166selectccb GPR:$t, GPR:$f,
+                                               GPRL:$a, imm:$b, timm:$cc))]>;
+let mayLoad = 1 in
+def SELECTBra : C166Pseudo<(outs GPR:$rd),
+                           (ins GPR:$t, GPR:$f, GPRL:$a, absaddr:$b,
+                                cccode:$cc), "", []>;
+}
+
+// Compares with a word or byte in memory, a global or a fixed address.
+multiclass CmpMem<dag a, dag op> {
+  def : Pat<(C166brcc GPR:$r, (i16 (load a)), timm:$cc, bb:$d),
+            !con((BRCCra GPR:$r), !setdagop(op, BRCCra),
+                 (BRCCra timm:$cc, bb:$d))>;
+  def : Pat<(C166selectcc GPR:$t, GPR:$f, GPR:$r, (i16 (load a)), timm:$cc),
+            !con((SELECTra GPR:$t, GPR:$f, GPR:$r), !setdagop(op, SELECTra),
+                 (SELECTra timm:$cc))>;
+  foreach ld = [zextloadi8, sextloadi8, extloadi8] in {
+    def : Pat<(C166brccb GPRL:$r, (i16 (ld a)), timm:$cc, bb:$d),
+              !con((BRCCBra GPRL:$r), !setdagop(op, BRCCBra),
+                   (BRCCBra timm:$cc, bb:$d))>;
+    def : Pat<(C166selectccb GPR:$t, GPR:$f, GPRL:$r, (i16 (ld a)), timm:$cc),
+              !con((SELECTBra GPR:$t, GPR:$f, GPRL:$r),
+                   !setdagop(op, SELECTBra), (SELECTBra timm:$cc))>;
+  }
+}
+let AddedComplexity = 12 in {
+defm : CmpMem<(C166Wrapper tglobaladdr:$g), (ins tglobaladdr:$g)>;
+defm : CmpMem<(i16 imm:$m), (ins imm:$m)>;
 }
 
 // Calls. The return address goes on the system stack; arguments and locals

@@ -94,6 +94,7 @@ private:
   bool expandPseudo(const MachineInstr *MI);
   std::optional<unsigned> flagsAlreadySet(const MachineInstr *MI) const;
   std::optional<unsigned> carryAlreadySet(const MachineInstr *MI) const;
+  std::optional<unsigned> compareAlreadyMade(const MachineInstr *MI) const;
   // A branch on the overflow of the SADDO/SSUBO just printed, which is
   // printed as JMP cc_V / cc_NV on the flags of its ADD or SUB.
   const MachineInstr *OverflowBranch = nullptr;
@@ -127,6 +128,15 @@ bool C166AsmPrinter::doInitialization(Module &M) {
   return AsmPrinter::doInitialization(M);
 }
 
+/// The A166 type of an external variable: BYTE for a char (or an array
+/// of them), WORD otherwise.
+static const char *dataType(const GlobalValue *GV) {
+  Type *T = GV->getValueType();
+  while (auto *A = dyn_cast<ArrayType>(T))
+    T = A->getElementType();
+  return T->isIntegerTy(8) ? " : BYTE" : " : WORD";
+}
+
 /// The A166 name of a global. SFRs and SFR bits are used by the names the
 /// register file gives them (P2, IEN, P2.3); a bit of a C variable from
 /// _atbit(bw, 3) is "_bw.3". Names defined elsewhere get an EXTRN.
@@ -141,14 +151,14 @@ MCSymbol *C166AsmPrinter::symbolFor(const GlobalValue *GV) {
       return OutContext.getOrCreateSymbol(Base + "." + Bit);
     MCSymbol *BaseSym = getSymbol(BaseGV);
     if (BaseGV->isDeclaration())
-      Externals.insert(BaseSym->getName().str() + " : WORD");
+      Externals.insert(BaseSym->getName().str() + dataType(BaseGV));
     return OutContext.getOrCreateSymbol(BaseSym->getName() + "." + Bit);
   }
   MCSymbol *Sym = getSymbol(GV);
   if (GV->isDeclaration()) {
     // A function's type is how it is called: FAR for CALLS/RETS (far code
     // models), NEAR for CALL/RET.
-    const char *Type = " : WORD";
+    const char *Type = dataType(GV);
     if (const auto *F = dyn_cast<Function>(GV))
       Type = C166::isNearFunction(*F) ? " : NEAR" : " : FAR";
     Externals.insert(Sym->getName().str() + Type);
@@ -438,14 +448,23 @@ C166AsmPrinter::flagsAlreadySet(const MachineInstr *MI) const {
   const MachineInstr *Prev = MI->getPrevNode();
   while (Prev && Prev->isDebugInstr())
     Prev = Prev->getPrevNode();
-  if (!Prev || Prev->getNumExplicitDefs() != 1 || !Prev->getOperand(0).isReg() ||
-      Prev->getOperand(0).getReg() != MI->getOperand(0).getReg())
+  if (!Prev)
+    return std::nullopt;
+  Register R = MI->getOperand(0).getReg();
+  // MUL32 ends in MOV hi, MDH, or MOV lo, MDL when hi is not needed.
+  if (Prev->getOpcode() == C166::MUL32 || Prev->getOpcode() == C166::MULU32) {
+    const MachineOperand &Last =
+        Prev->getOperand(Prev->getOperand(1).isDead() ? 0 : 1);
+    return !Last.isDead() && Last.getReg() == R ? CC : std::nullopt;
+  }
+  if (Prev->getNumExplicitDefs() != 1 || !Prev->getOperand(0).isReg() ||
+      Prev->getOperand(0).getReg() != R)
     return std::nullopt;
   switch (Prev->getOpcode()) {
   // Moves, ALU operations and shifts set Z and N from the value written.
   case C166::MOVrr: case C166::MOVri: case C166::MOVrm: case C166::MOVra:
   case C166::MOVBZ: case C166::MOVBS: case C166::MOVBZra: case C166::MOVBSra:
-  case C166::POPU:
+  case C166::POPU: case C166::MOVfromMDL: case C166::MOVfromMDH:
   case C166::ADDrr: case C166::ADDri: case C166::ADDra:
   case C166::SUBrr: case C166::SUBri: case C166::SUBra:
   case C166::ANDrr: case C166::ANDri: case C166::ANDra:
@@ -461,6 +480,44 @@ C166AsmPrinter::flagsAlreadySet(const MachineInstr *MI) const {
   default:
     return std::nullopt;
   }
+}
+
+/// For BRCC a, b, cc first in a block whose one predecessor ends in a
+/// BRCC that compared a and b (either way round) with a CMP: the flags
+/// still hold that compare, as only jumps come between, so the condition
+/// to jump on (swapped if the operands were) without a second CMP.
+std::optional<unsigned>
+C166AsmPrinter::compareAlreadyMade(const MachineInstr *MI) const {
+  const MachineBasicBlock *MBB = MI->getParent();
+  if (prevReal(MI) || MBB->pred_size() != 1)
+    return std::nullopt;
+  const MachineBasicBlock *Pred = *MBB->pred_begin();
+  if (Pred == MBB)
+    return std::nullopt;
+  auto T = Pred->getFirstTerminator();
+  if (T == Pred->end() || T->getOpcode() != MI->getOpcode())
+    return std::nullopt;
+  for (auto I = std::next(T); I != Pred->end(); ++I)
+    if (!I->isDebugInstr() && I->getOpcode() != C166::JMP)
+      return std::nullopt;
+  // That BRCC must have printed its CMP: not after an operation whose flags
+  // it reused, and not as the jump on an overflow bit.
+  if (flagsAlreadySet(&*T) || carryAlreadySet(&*T))
+    return std::nullopt;
+  for (const MachineInstr &I : *Pred)
+    switch (I.getOpcode()) {
+    case C166::SADDO: case C166::SSUBO: case C166::SADDO32: case C166::SSUBO32:
+      return std::nullopt;
+    }
+  const MachineOperand &A = MI->getOperand(0), &B = MI->getOperand(1);
+  const MachineOperand &PA = T->getOperand(0), &PB = T->getOperand(1);
+  unsigned CC = MI->getOperand(2).getImm();
+  if (A.isIdenticalTo(PA) && B.isIdenticalTo(PB))
+    return CC;
+  if (MI->getOpcode() == C166::BRCCrr && A.isIdenticalTo(PB) &&
+      B.isIdenticalTo(PA))
+    return C166CC::swap(CC);
+  return std::nullopt;
 }
 
 /// The pseudo instructions that stand for a short sequence, kept whole so
@@ -576,16 +633,31 @@ bool C166AsmPrinter::expandPseudo(const MachineInstr *MI) {
     }
     // CMP Rn, #0 after an instruction that has just set the flags from Rn
     // is left out (Z and N already say what CMP would), and so is a CMP
-    // whose carry (or all of whose flags) an ADD or SUB just before gave.
+    // whose carry (or all of whose flags) an ADD or SUB just before gave,
+    // or the one the block before has just made.
     std::optional<unsigned> CC = flagsAlreadySet(MI);
     if (!CC)
       CC = carryAlreadySet(MI);
+    if (!CC)
+      CC = compareAlreadyMade(MI);
     if (CC) {
       emit(C166::JMPcc, {MCOperand::createImm(*CC), Op(3)});
       return true;
     }
     emit(MI->getOpcode() == C166::BRCCrr ? C166::CMPrr : C166::CMPri,
          {Op(0), Op(1)});
+    emit(C166::JMPcc, {Op(2), Op(3)});
+    return true;
+  }
+  case C166::BRCCra:
+  case C166::BRCCBrr:
+  case C166::BRCCBri:
+  case C166::BRCCBra: {
+    unsigned Cmp = MI->getOpcode() == C166::BRCCra    ? C166::CMPra
+                   : MI->getOpcode() == C166::BRCCBrr ? C166::CMPBrr
+                   : MI->getOpcode() == C166::BRCCBri ? C166::CMPBri
+                                                      : C166::CMPBra;
+    emit(Cmp, {Op(0), Op(1)});
     emit(C166::JMPcc, {Op(2), Op(3)});
     return true;
   }
@@ -1090,7 +1162,7 @@ void C166AsmPrinter::emitEndOfAsmFile(Module &M) {
   for (const GlobalVariable &GV : M.globals())
     if (GV.isDeclaration() && !GV.use_empty() && !C166::isSFR(&GV) &&
         !C166::isBit(&GV))
-      Externals.insert(getSymbol(&GV)->getName().str() + " : WORD");
+      Externals.insert(getSymbol(&GV)->getName().str() + dataType(&GV));
   for (const std::string &E : Externals)
     OutStreamer->emitRawText("\tEXTRN\t" + E);
 }

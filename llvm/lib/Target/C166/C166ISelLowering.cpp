@@ -7,7 +7,6 @@
 //===----------------------------------------------------------------------===//
 
 #include "C166ISelLowering.h"
-#include "llvm/Support/KnownBits.h"
 #include "C166.h"
 #include "C166Globals.h"
 #include "C166MachineFunctionInfo.h"
@@ -21,6 +20,7 @@
 #include "llvm/CodeGen/MachineRegisterInfo.h"
 #include "llvm/IR/DerivedTypes.h"
 #include "llvm/Support/ErrorHandling.h"
+#include "llvm/Support/KnownBits.h"
 
 using namespace llvm;
 
@@ -432,6 +432,113 @@ static void foldBooleanTest(SDValue &LHS, SDValue &RHS, unsigned &Cond) {
   }
 }
 
+/// A load from a global or a fixed address that CMP or CMPB can take as
+/// its second operand: the width loaded (16 or 8), or 0.
+static unsigned memOperandWidth(SDValue V) {
+  auto *L = dyn_cast<LoadSDNode>(V);
+  if (!L || V.getResNo() != 0 || !V.hasOneUse() || !L->isUnindexed() ||
+      L->getValueType(0) != MVT::i16)
+    return 0;
+  // The address may not be lowered yet (GlobalAddress, not WRAPPER).
+  SDValue P = L->getBasePtr();
+  if (P.getOpcode() == C166ISD::WRAPPER)
+    P = P.getOperand(0);
+  if (!isa<ConstantSDNode>(P) && !isa<GlobalAddressSDNode>(P))
+    return 0;
+  if (L->getMemoryVT() == MVT::i16 && L->getExtensionType() == ISD::NON_EXTLOAD)
+    return 16;
+  if (L->getMemoryVT() == MVT::i8 && L->getExtensionType() != ISD::EXTLOAD)
+    return 8;
+  return 0;
+}
+
+/// Puts a load that CMP can take from memory second.
+static void memorySecond(SDValue &LHS, SDValue &RHS, unsigned &Cond) {
+  if (Cond > C166CC::SGE || !memOperandWidth(LHS) || memOperandWidth(RHS) ||
+      isa<ConstantSDNode>(RHS))
+    return;
+  std::swap(LHS, RHS);
+  Cond = C166CC::swap(Cond);
+}
+
+/// Whether the compare of LHS and RHS as words can be one of their low
+/// bytes (CMPB), and is shorter that way: both are bytes extended the same
+/// way, and the zero or sign extension of one of them is saved (a byte
+/// load from memory, x & 0FFH, a sign-extended register). LHS and RHS
+/// become the operands of the CMPB, Cond its condition.
+static bool byteCompare(SDValue &LHS, SDValue &RHS, unsigned &Cond,
+                        SelectionDAG &DAG) {
+  if (Cond > C166CC::SGE)
+    return false;
+  // What is known of one side: whether it is a zero- or sign-extended
+  // byte, the value whose low byte is that byte, and whether using that
+  // saves an instruction.
+  struct Side {
+    bool Zext = false, Sext = false, Saves = false;
+    SDValue Byte;
+  };
+  auto Look = [&](SDValue V, bool Second) {
+    Side S;
+    S.Byte = V;
+    if (auto *K = dyn_cast<ConstantSDNode>(V)) {
+      int64_t C = K->getSExtValue();
+      S.Zext = (C & 0xFFFF) < 256;
+      S.Sext = C >= -128 && C < 128;
+      return S;
+    }
+    if (Second && memOperandWidth(V) == 8) {
+      auto *L = cast<LoadSDNode>(V);
+      S.Zext = L->getExtensionType() == ISD::ZEXTLOAD;
+      S.Sext = L->getExtensionType() == ISD::SEXTLOAD;
+      S.Saves = true;
+      return S;
+    }
+    if (V.getOpcode() == ISD::AND && V.hasOneUse() &&
+        isa<ConstantSDNode>(V.getOperand(1)) &&
+        V.getConstantOperandVal(1) == 0xFF) {
+      S.Zext = S.Saves = true;
+      S.Byte = V.getOperand(0);
+      return S;
+    }
+    if (V.getOpcode() == ISD::SIGN_EXTEND_INREG && V.hasOneUse() &&
+        cast<VTSDNode>(V.getOperand(1))->getVT() == MVT::i8) {
+      S.Sext = S.Saves = true;
+      S.Byte = V.getOperand(0);
+      return S;
+    }
+    S.Zext = DAG.computeKnownBits(V).countMinLeadingZeros() >= 8;
+    S.Sext = DAG.ComputeNumSignBits(V) >= 9;
+    return S;
+  };
+  if (isa<ConstantSDNode>(LHS))
+    return false;
+  Side L = Look(LHS, false), R = Look(RHS, true);
+  if (!L.Saves && !R.Saves)
+    return false;
+  // A test of a byte for 0 is shorter as MOVBZ, whose flags say it.
+  if (auto *K = dyn_cast<ConstantSDNode>(RHS))
+    if (K->isZero() && (Cond == C166CC::EQ || Cond == C166CC::NE))
+      return false;
+  if (L.Zext && R.Zext) {
+    // Zero-extended bytes compare as unsigned bytes, signed or not.
+    switch (Cond) {
+    case C166CC::SLT: Cond = C166CC::ULT; break;
+    case C166CC::SLE: Cond = C166CC::ULE; break;
+    case C166CC::SGT: Cond = C166CC::UGT; break;
+    case C166CC::SGE: Cond = C166CC::UGE; break;
+    }
+  } else if (!L.Sext || !R.Sext) {
+    // Sign-extended bytes compare as bytes in both senses: the order of
+    // their words is the order of the bytes.
+    return false;
+  }
+  LHS = L.Byte;
+  RHS = R.Byte;
+  if (auto *K = dyn_cast<ConstantSDNode>(RHS))
+    RHS = DAG.getConstant(K->getZExtValue() & 0xFF, SDLoc(RHS), MVT::i16);
+  return true;
+}
+
 SDValue C166TargetLowering::lowerBR_CC(SDValue Op, SelectionDAG &DAG) const {
   SDValue Chain = Op.getOperand(0);
   ISD::CondCode CC = cast<CondCodeSDNode>(Op.getOperand(1))->get();
@@ -442,7 +549,10 @@ SDValue C166TargetLowering::lowerBR_CC(SDValue Op, SelectionDAG &DAG) const {
   canonicalize(LHS, RHS, CC);
   unsigned Cond = toC166CC(CC);
   foldBooleanTest(LHS, RHS, Cond);
-  return DAG.getNode(C166ISD::BRCC, DL, MVT::Other, Chain, LHS, RHS,
+  memorySecond(LHS, RHS, Cond);
+  unsigned Opc = byteCompare(LHS, RHS, Cond, DAG) ? C166ISD::BRCCB
+                                                  : C166ISD::BRCC;
+  return DAG.getNode(Opc, DL, MVT::Other, Chain, LHS, RHS,
                      DAG.getTargetConstant(Cond, DL, MVT::i16), Dest);
 }
 
@@ -457,7 +567,10 @@ SDValue C166TargetLowering::lowerSELECT_CC(SDValue Op,
   canonicalize(LHS, RHS, CC);
   unsigned Cond = toC166CC(CC);
   foldBooleanTest(LHS, RHS, Cond);
-  return DAG.getNode(C166ISD::SELECT_CC, DL, MVT::i16, TrueV, FalseV, LHS, RHS,
+  memorySecond(LHS, RHS, Cond);
+  unsigned Opc = byteCompare(LHS, RHS, Cond, DAG) ? C166ISD::SELECT_CCB
+                                                  : C166ISD::SELECT_CC;
+  return DAG.getNode(Opc, DL, MVT::i16, TrueV, FalseV, LHS, RHS,
                      DAG.getTargetConstant(Cond, DL, MVT::i16));
 }
 
@@ -1187,9 +1300,19 @@ MachineBasicBlock *
 C166TargetLowering::EmitInstrWithCustomInserter(MachineInstr &MI,
                                                 MachineBasicBlock *MBB) const {
   unsigned Opc = MI.getOpcode();
-  assert((Opc == C166::SELECTrr || Opc == C166::SELECTri ||
-          Opc == C166::SELECTjb || Opc == C166::SELECTjnb) &&
-         "unexpected instruction with a custom inserter");
+  unsigned BrOpc;
+  switch (Opc) {
+  case C166::SELECTrr:  BrOpc = C166::BRCCrr;  break;
+  case C166::SELECTri:  BrOpc = C166::BRCCri;  break;
+  case C166::SELECTra:  BrOpc = C166::BRCCra;  break;
+  case C166::SELECTBrr: BrOpc = C166::BRCCBrr; break;
+  case C166::SELECTBri: BrOpc = C166::BRCCBri; break;
+  case C166::SELECTBra: BrOpc = C166::BRCCBra; break;
+  case C166::SELECTjb:  BrOpc = C166::JBr;     break;
+  case C166::SELECTjnb: BrOpc = C166::JNBr;    break;
+  default:
+    llvm_unreachable("unexpected instruction with a custom inserter");
+  }
   const TargetInstrInfo &TII = *Subtarget.getInstrInfo();
   DebugLoc DL = MI.getDebugLoc();
   const BasicBlock *LLVMBB = MBB->getBasicBlock();
@@ -1208,19 +1331,11 @@ C166TargetLowering::EmitInstrWithCustomInserter(MachineInstr &MI,
   MBB->addSuccessor(SinkMBB);
   FalseMBB->addSuccessor(SinkMBB);
 
-  if (Opc == C166::SELECTjb || Opc == C166::SELECTjnb) {
-    BuildMI(MBB, DL, TII.get(Opc == C166::SELECTjb ? C166::JBr : C166::JNBr))
-        .add(MI.getOperand(3))
-        .add(MI.getOperand(4))
-        .addMBB(SinkMBB);
-  } else {
-    unsigned BrOpc = Opc == C166::SELECTrr ? C166::BRCCrr : C166::BRCCri;
-    BuildMI(MBB, DL, TII.get(BrOpc))
-        .add(MI.getOperand(3))
-        .add(MI.getOperand(4))
-        .add(MI.getOperand(5))
-        .addMBB(SinkMBB);
-  }
+  MachineInstrBuilder Br = BuildMI(MBB, DL, TII.get(BrOpc));
+  for (unsigned I = 3, E = MI.getNumExplicitOperands(); I != E; ++I)
+    Br.add(MI.getOperand(I));
+  Br.addMBB(SinkMBB);
+  Br.cloneMemRefs(MI);
 
   BuildMI(*SinkMBB, SinkMBB->begin(), DL, TII.get(C166::PHI),
           MI.getOperand(0).getReg())

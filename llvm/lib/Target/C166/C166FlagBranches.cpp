@@ -49,7 +49,7 @@ public:
 
 private:
   bool mulBranch(MachineBasicBlock &MBB);
-  bool bitsDifferBranch(MachineBasicBlock &MBB);
+  bool bitsDiffer(MachineInstr &Xor);
   MachineRegisterInfo *MRI = nullptr;
   const TargetInstrInfo *TII = nullptr;
 };
@@ -73,70 +73,98 @@ static Register throughCopies(MachineRegisterInfo &MRI, Register R,
 }
 
 /// JB/JNB t.b with t = x ^ (x >> n): BCMP x.(b + n), x.b; JMP cc_N/cc_NN.
-bool C166FlagBranches::bitsDifferBranch(MachineBasicBlock &MBB) {
-  MachineBasicBlock::iterator T = MBB.getFirstTerminator();
-  if (T == MBB.end() ||
-      (T->getOpcode() != C166::JBr && T->getOpcode() != C166::JNBr))
-    return false;
-  Register TReg = T->getOperand(0).getReg();
-  unsigned Bit = T->getOperand(1).getImm();
-  if (!TReg.isVirtual() || !MRI->hasOneNonDBGUse(TReg))
-    return false;
-  MachineInstr *Xor = MRI->getVRegDef(TReg);
-  if (!Xor || Xor->getOpcode() != C166::XORrr || Xor->getParent() != &MBB)
+/// Every use of t must be such a jump (they may be in different blocks, as
+/// for the two sides of a saturation); the XOR and the shift then go.
+/// Several jumps only when not optimising for size.
+bool C166FlagBranches::bitsDiffer(MachineInstr &Xor) {
+  Register T = Xor.getOperand(0).getReg();
+  if (!T.isVirtual())
     return false;
   SmallVector<MachineInstr *, 4> Copies;
-  Register P = throughCopies(*MRI, Xor->getOperand(1).getReg(), Copies);
-  Register Q = throughCopies(*MRI, Xor->getOperand(2).getReg(), Copies);
+  Register P = throughCopies(*MRI, Xor.getOperand(1).getReg(), Copies);
+  Register Q = throughCopies(*MRI, Xor.getOperand(2).getReg(), Copies);
   if (!P.isVirtual() || !Q.isVirtual())
     return false;
-  // One side is the shift of the other.
-  auto ShiftOf = [&](Register S, Register X) -> std::optional<unsigned> {
-    MachineInstr *Sh = MRI->getVRegDef(S);
-    if (!Sh || Sh->getParent() != &MBB || !MRI->hasOneNonDBGUse(S))
-      return std::nullopt;
-    unsigned Opc = Sh->getOpcode();
-    if (Opc != C166::SHRri && Opc != C166::SHLri && Opc != C166::ASHRri)
-      return std::nullopt;
+  // One side is x shifted by n: the other bit for bit b, if there is one.
+  MachineInstr *Sh = nullptr;
+  Register X;
+  auto IsShiftOf = [&](Register S, Register Y) {
+    MachineInstr *D = MRI->getVRegDef(S);
+    if (!D || !MRI->hasOneNonDBGUse(S))
+      return false;
+    unsigned Opc = D->getOpcode();
+    if ((Opc != C166::SHRri && Opc != C166::SHLri && Opc != C166::ASHRri) ||
+        (D->getOperand(2).getImm() & 15) == 0)
+      return false;
     SmallVector<MachineInstr *, 2> Inner;
-    if (throughCopies(*MRI, Sh->getOperand(1).getReg(), Inner) != X)
-      return std::nullopt;
-    unsigned N = Sh->getOperand(2).getImm() & 15;
-    int Other;
-    if (Opc == C166::SHLri)
-      Other = int(Bit) - int(N);
-    else if (Opc == C166::SHRri)
-      Other = Bit + N > 15 ? -1 : int(Bit + N);
-    else
-      Other = std::min(Bit + N, 15u);
-    if (N == 0 || Other < 0)
-      return std::nullopt;
+    if (throughCopies(*MRI, D->getOperand(1).getReg(), Inner) != Y)
+      return false;
     Copies.append(Inner.begin(), Inner.end());
-    Copies.push_back(Sh);
-    return unsigned(Other);
+    Copies.push_back(D);
+    Sh = D;
+    X = Y;
+    return true;
   };
-  Register X = Q;
-  std::optional<unsigned> Other = ShiftOf(P, Q);
-  if (!Other) {
-    X = P;
-    Other = ShiftOf(Q, P);
-  }
-  if (!Other)
+  if (!IsShiftOf(P, Q) && !IsShiftOf(Q, P))
     return false;
+  unsigned N = Sh->getOperand(2).getImm() & 15;
+  auto OtherBit = [&](unsigned Bit) -> std::optional<unsigned> {
+    switch (Sh->getOpcode()) {
+    case C166::SHLri:
+      return Bit >= N ? std::optional<unsigned>(Bit - N) : std::nullopt;
+    case C166::SHRri:
+      return Bit + N <= 15 ? std::optional<unsigned>(Bit + N) : std::nullopt;
+    default:
+      return std::min(Bit + N, 15u);
+    }
+  };
+
+  // The jumps on bits of t, each perhaps through one copy.
+  SmallVector<std::pair<MachineInstr *, MachineInstr *>, 2> Jumps;
+  for (MachineInstr &U : MRI->use_nodbg_instructions(T)) {
+    MachineInstr *J = &U, *Copy = nullptr;
+    if (U.isCopy()) {
+      Register C = U.getOperand(0).getReg();
+      if (!C.isVirtual() || !MRI->hasOneNonDBGUse(C))
+        return false;
+      Copy = &U;
+      J = &*MRI->use_instr_nodbg_begin(C);
+    }
+    if ((J->getOpcode() != C166::JBr && J->getOpcode() != C166::JNBr) ||
+        J->getOperand(0).getSubReg() ||
+        !OtherBit(J->getOperand(1).getImm()))
+      return false;
+    Jumps.push_back({J, Copy});
+  }
+  // BCMP + JMP is 4 bytes more than JB, the XOR and the shift 4 less: with
+  // more than one jump it is faster but larger.
+  if (Jumps.empty() ||
+      (Jumps.size() > 1 && Xor.getMF()->getFunction().hasOptSize()))
+    return false;
+
   MRI->clearKillFlags(X);
-  BuildMI(MBB, T, T->getDebugLoc(), TII->get(C166::BCMPBR))
-      .addReg(X)
-      .addImm(*Other)
-      .addImm(Bit)
-      .addImm(T->getOpcode() == C166::JBr ? C166CC::N : C166CC::NN)
-      .add(T->getOperand(2));
-  T->eraseFromParent();
-  Xor->eraseFromParent();
-  // The shift and copies, last first, once nothing reads them.
-  for (MachineInstr *C : reverse(Copies)) {
-    Register D = C->getOperand(0).getReg();
-    if (MRI->use_nodbg_empty(D))
-      C->eraseFromParent();
+  for (auto [J, Copy] : Jumps) {
+    unsigned Bit = J->getOperand(1).getImm();
+    BuildMI(*J->getParent(), J, J->getDebugLoc(), TII->get(C166::BCMPBR))
+        .addReg(X)
+        .addImm(*OtherBit(Bit))
+        .addImm(Bit)
+        .addImm(J->getOpcode() == C166::JBr ? C166CC::N : C166CC::NN)
+        .add(J->getOperand(2));
+    J->eraseFromParent();
+    if (Copy)
+      Copy->eraseFromParent();
+  }
+  Xor.eraseFromParent();
+  // The shift and copies, once nothing reads them (each may free another).
+  for (bool Erased = true; Erased;) {
+    Erased = false;
+    for (MachineInstr *&C : Copies)
+      if (C && MRI->use_nodbg_empty(C->getOperand(0).getReg())) {
+        C->eraseFromParent();
+        C = nullptr;
+        Erased = true;
+      }
   }
   return true;
 }
@@ -269,10 +297,15 @@ bool C166FlagBranches::runOnMachineFunction(MachineFunction &MF) {
   MRI = &MF.getRegInfo();
   TII = MF.getSubtarget().getInstrInfo();
   bool Changed = false;
-  for (MachineBasicBlock &MBB : MF) {
+  for (MachineBasicBlock &MBB : MF)
     Changed |= mulBranch(MBB);
-    Changed |= bitsDifferBranch(MBB);
-  }
+  SmallVector<MachineInstr *, 8> Xors;
+  for (MachineBasicBlock &MBB : MF)
+    for (MachineInstr &MI : MBB)
+      if (MI.getOpcode() == C166::XORrr)
+        Xors.push_back(&MI);
+  for (MachineInstr *Xor : Xors)
+    Changed |= bitsDiffer(*Xor);
   return Changed;
 }
 
