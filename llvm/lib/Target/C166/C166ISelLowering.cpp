@@ -493,12 +493,25 @@ static bool byteCompare(SDValue &LHS, SDValue &RHS, unsigned &Cond,
       S.Saves = true;
       return S;
     }
-    if (V.getOpcode() == ISD::AND && V.hasOneUse() &&
-        isa<ConstantSDNode>(V.getOperand(1)) &&
+    // x & 0FFH: the byte is x's low byte, even where the AND is needed
+    // elsewhere as well.
+    if (V.getOpcode() == ISD::AND && isa<ConstantSDNode>(V.getOperand(1)) &&
         V.getConstantOperandVal(1) == 0xFF) {
-      S.Zext = S.Saves = true;
+      S.Zext = true;
+      S.Saves = V.hasOneUse();
       S.Byte = V.getOperand(0);
       return S;
+    }
+    // A byte read through a _far/_huge pointer: the compare needs only the
+    // MOVB (PerformDAGCombine moves the extension to its other users).
+    if (V.getOpcode() == C166ISD::FARLD && V.getResNo() == 0) {
+      unsigned Mode = V.getConstantOperandVal(3) & 6;
+      if (Mode == 2 || Mode == 4) {
+        S.Zext = Mode == 2;
+        S.Sext = Mode == 4;
+        S.Saves = true;
+        return S;
+      }
     }
     if (V.getOpcode() == ISD::SIGN_EXTEND_INREG && V.hasOneUse() &&
         cast<VTSDNode>(V.getOperand(1))->getVT() == MVT::i8) {
@@ -1184,8 +1197,59 @@ SDValue C166TargetLowering::PerformDAGCombine(SDNode *N,
                                               DAGCombinerInfo &DCI) const {
   SelectionDAG &DAG = DCI.DAG;
   unsigned Opc = N->getOpcode();
+  // A compare of bytes (CMPB) uses the low bytes of its operands alone:
+  // their extensions can go.
+  if (Opc == C166ISD::BRCCB || Opc == C166ISD::SELECT_CCB) {
+    unsigned First = Opc == C166ISD::BRCCB ? 1 : 2;
+    SmallVector<SDValue, 5> Ops(N->ops());
+    bool Changed = false;
+    for (unsigned I = First; I != First + 2; ++I) {
+      SDValue V = Ops[I];
+      if ((V.getOpcode() == ISD::AND && isa<ConstantSDNode>(V.getOperand(1)) &&
+           (V.getConstantOperandVal(1) & 0xFF) == 0xFF) ||
+          (V.getOpcode() == ISD::SIGN_EXTEND_INREG &&
+           cast<VTSDNode>(V.getOperand(1))->getVT() == MVT::i8)) {
+        Ops[I] = V.getOperand(0);
+        Changed = true;
+      }
+    }
+    if (Changed)
+      return SDValue(DAG.UpdateNodeOperands(N, Ops), 0);
+    return SDValue();
+  }
   if (Opc != C166ISD::FARLD && Opc != C166ISD::FARST)
     return SDValue();
+  // A byte compared as a byte (CMPB) needs no extension there: the load
+  // becomes mode 3, and an explicit extension is left for its other users
+  // (where Machine Sinking can move it out of a loop).
+  if (Opc == C166ISD::FARLD) {
+    uint64_t Mode = N->getConstantOperandVal(3);
+    if (((Mode & 6) == 2 || (Mode & 6) == 4) &&
+        any_of(N->uses(), [&](SDUse &U) {
+          if (U.getResNo() != 0)
+            return false;
+          unsigned UO = U.getUser()->getOpcode();
+          return (UO == C166ISD::BRCCB && U.getOperandNo() >= 1 &&
+                  U.getOperandNo() <= 2) ||
+                 (UO == C166ISD::SELECT_CCB && U.getOperandNo() >= 2 &&
+                  U.getOperandNo() <= 3);
+        })) {
+      SDLoc DL(N);
+      auto *M = cast<MemSDNode>(N);
+      SmallVector<SDValue, 4> Ops(N->ops());
+      Ops[3] = DAG.getConstant((Mode & 1) | 6, DL, MVT::i16);
+      SDValue New = DAG.getMemIntrinsicNode(Opc, DL, N->getVTList(), Ops,
+                                            M->getMemoryVT(),
+                                            M->getMemOperand());
+      SDValue Ext =
+          (Mode & 6) == 2
+              ? DAG.getNode(ISD::AND, DL, MVT::i16, New,
+                            DAG.getConstant(0xFF, DL, MVT::i16))
+              : DAG.getNode(ISD::SIGN_EXTEND_INREG, DL, MVT::i16, New,
+                            DAG.getValueType(MVT::i8));
+      return DCI.CombineTo(N, Ext, New.getValue(1));
+    }
+  }
   unsigned First = Opc == C166ISD::FARLD ? 1 : 2;
   SDValue Off = N->getOperand(First), Seg = N->getOperand(First + 1);
   uint64_t Mode = N->getConstantOperandVal(First + 2);

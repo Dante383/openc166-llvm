@@ -620,9 +620,9 @@ struct FarAccess {
 };
 std::optional<FarAccess> farAccess(const MachineInstr &MI) {
   switch (MI.getOpcode()) {
-  case C166::FLDhw: case C166::FSThw: case C166::FSThb:
+  case C166::FLDhw: case C166::FLDhba: case C166::FSThw: case C166::FSThb:
     return FarAccess{false, MI.getOperand(3).getReg(), 1};
-  case C166::FLDfw: case C166::FSTfw: case C166::FSTfb:
+  case C166::FLDfw: case C166::FLDfba: case C166::FSTfw: case C166::FSTfb:
     return FarAccess{true, MI.getOperand(3).getReg(), 1};
   case C166::FLDhbz: case C166::FLDhbs:
     return FarAccess{false, MI.getOperand(3).getReg(), 2};
@@ -725,11 +725,14 @@ bool C166AsmPrinter::expandPseudo(const MachineInstr *MI) {
     return true;
   }
   case C166::FLDhw: case C166::FLDhbz: case C166::FLDhbs:
-  case C166::FLDfw: case C166::FLDfbz: case C166::FLDfbs: {
+  case C166::FLDfw: case C166::FLDfbz: case C166::FLDfbs:
+  case C166::FLDhba: case C166::FLDfba: {
     unsigned Opc = MI->getOpcode();
     emitFarExt(MI);
     if (Opc == C166::FLDhw || Opc == C166::FLDfw) {
       emit(C166::MOVrm, {Op(0), Op(1), Op(2)});
+    } else if (Opc == C166::FLDhba || Opc == C166::FLDfba) {
+      emit(C166::MOVBrm, {Op(0), Op(1), Op(2)});
     } else {
       emit(C166::MOVBrm, {Op(0), Op(1), Op(2)});
       bool Signed = Opc == C166::FLDhbs || Opc == C166::FLDfbs;

@@ -66,9 +66,9 @@ unsigned far_rd2(unsigned off, unsigned pag) {
 // A byte read through a far pointer is known to be zero-extended: no second
 // MOVBZ, and compared as a byte.
 // CHECK-LABEL: _bytes?F
-// CHECK: MOVB RL5, [R12]
-// CHECK-NEXT: MOVBZ R5, RL5
-// CHECK-NEXT: CMPB RL4, RL5
+// CHECK: MOVB RL[[B:[0-9]]], [R12]
+// CHECK-NEXT: MOVBZ R{{[0-9]+}}, RL[[B]]
+// CHECK-NEXT: CMPB RL4, RL[[B]]
 unsigned bytes(const unsigned char _huge *p, unsigned x) {
   unsigned char a = p[0], b = p[1];
   x &= 0xFF;
@@ -104,4 +104,44 @@ unsigned pos(unsigned seg, unsigned first, unsigned n, unsigned x) {
     a = *(const unsigned _huge *)_mkhp(p, seg);
   } while (x < a);
   return *(const unsigned _huge *)_mkhp(0x1000 + (p - first), seg);
+}
+
+// The position before the step is the new one minus the step after the
+// loop: no copy of it in every step, and [Rw+#2] after the loop.
+// CHECK-LABEL: _next?F
+// CHECK: ?LBB{{[0-9_]+}}:
+// CHECK: SUB R13, #2
+// CHECK-NEXT: EXTP R12, #1
+// CHECK-NEXT: MOV R5, [R13]
+// CHECK-NEXT: CMP
+// CHECK-NEXT: JMP cc_ULT
+// CHECK: MOV R4, [R13+#2]
+unsigned next(unsigned pag, unsigned p, unsigned x) {
+  unsigned a;
+  do {
+    p -= 2;
+    a = *(const unsigned _far *)_mkfp(p, pag);
+  } while (x < a);
+  return *(const unsigned _far *)_mkfp(p + 2, pag) - a;
+}
+
+// A byte compared as a byte is not extended in the loop, also where it is
+// used after the loop (the MOVBZ moves there).
+// CHECK-LABEL: _bsearch8?F
+// CHECK: ?LBB{{[0-9_]+}}:
+// CHECK: SUB R[[P:[0-9]+]], #1
+// CHECK-NEXT: EXTP R12, #1
+// CHECK-NEXT: MOVB RL[[A:[0-9]]], [R[[P]]]
+// CHECK-NEXT: CMPB RL{{[0-9]}}, RL[[A]]
+// CHECK-NEXT: JMP cc_ULT
+// CHECK: MOVBZ R{{[0-9]+}}, RL[[A]]
+// CHECK: ENDP
+unsigned bsearch8(unsigned pag, unsigned p, unsigned x, unsigned y) {
+  unsigned a;
+  x &= 0xFF;
+  do {
+    p -= 1;
+    a = *(const unsigned char _far *)_mkfp(p, pag);
+  } while (x < a);
+  return p + y + a;
 }

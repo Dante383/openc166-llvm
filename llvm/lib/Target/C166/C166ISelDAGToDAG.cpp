@@ -212,8 +212,18 @@ bool C166DAGToDAGISel::tryRMW(StoreSDNode *St) {
 bool C166DAGToDAGISel::SelectFarAddr(SDValue Addr, SDValue &Base,
                                      SDValue &Offset) {
   SDLoc DL(Addr);
+  // Not where the sum is made anyway (a loop counter's next value): the
+  // base would have to live on past it.
+  auto OnlyAddress = [&] {
+    return all_of(Addr->users(), [&](SDNode *U) {
+      unsigned Opc = U->getOpcode();
+      return (Opc == C166ISD::FARLD && U->getOperand(1) == Addr) ||
+             (Opc == C166ISD::FARST && U->getOperand(2) == Addr &&
+              U->getOperand(1) != Addr);
+    });
+  };
   if (CurDAG->isBaseWithConstantOffset(Addr) &&
-      !isa<ConstantSDNode>(Addr.getOperand(0))) {
+      !isa<ConstantSDNode>(Addr.getOperand(0)) && OnlyAddress()) {
     Base = Addr.getOperand(0);
     Offset = CurDAG->getTargetConstant(
         Addr.getConstantOperandVal(1) & 0xFFFF, DL, MVT::i16);

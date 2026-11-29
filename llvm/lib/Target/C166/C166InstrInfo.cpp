@@ -308,7 +308,7 @@ unsigned C166InstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
     return 2 + 2;
   // EXTS/EXTP (left out where an earlier one covers the access), then the
   // access, [Rw] or [Rw+#data16].
-  case C166::FLDhw: case C166::FLDfw:
+  case C166::FLDhw: case C166::FLDfw: case C166::FLDhba: case C166::FLDfba:
   case C166::FSThw: case C166::FSThb: case C166::FSTfw: case C166::FSTfb: {
     const MachineOperand &D = MI.getOperand(2);
     return 2 + (D.isImm() && D.getImm() == 0 ? 2 : 4);

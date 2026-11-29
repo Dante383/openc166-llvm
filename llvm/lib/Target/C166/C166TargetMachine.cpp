@@ -12,7 +12,10 @@
 #include "TargetInfo/C166TargetInfo.h"
 #include "C166Globals.h"
 #include "C166TargetTransformInfo.h"
+#include "llvm/Analysis/LoopInfo.h"
 #include "llvm/Analysis/Utils/Local.h"
+#include "llvm/IR/Dominators.h"
+#include "llvm/Transforms/Utils/BasicBlockUtils.h"
 #include "llvm/Transforms/Utils/Local.h"
 #include "llvm/CodeGen/Passes.h"
 #include "llvm/IR/IRBuilder.h"
@@ -269,6 +272,97 @@ public:
 };
 char C166ShugeArith::ID = 0;
 
+/// After a loop, the value its counter had in the last step is the step's
+/// new value minus the increment. Using that keeps the old value from
+/// living past the increment in every step, which costs a register copy
+/// there (MOV Rn, Rm; SUB Rm, #2), for an ADD (or a displacement) once
+/// after the loop.
+class C166LoopExitValues : public FunctionPass {
+public:
+  static char ID;
+  C166LoopExitValues() : FunctionPass(ID) {}
+  StringRef getPassName() const override {
+    return "C166 loop counter values after the loop";
+  }
+  void getAnalysisUsage(AnalysisUsage &AU) const override {
+    AU.addRequired<LoopInfoWrapperPass>();
+    AU.addRequired<DominatorTreeWrapperPass>();
+  }
+
+  static bool rewrite(Loop &L, DominatorTree &DT, LoopInfo &LI) {
+    bool Changed = false;
+    BasicBlock *Latch = L.getLoopLatch();
+    if (!Latch)
+      return false;
+    for (PHINode &P : L.getHeader()->phis()) {
+      if (!P.getType()->isIntegerTy(16))
+        continue;
+      auto *S = dyn_cast<BinaryOperator>(P.getIncomingValueForBlock(Latch));
+      const APInt *C;
+      if (!S || !L.contains(S) ||
+          !PatternMatch::match(
+              S, PatternMatch::m_c_Add(PatternMatch::m_Specific(&P),
+                                       PatternMatch::m_APInt(C))))
+        continue;
+      // Only if every use after the loop can take it: the old value is
+      // live across the increment otherwise anyway. A phi's use is at the
+      // end of the block it comes from; from inside the loop, on an edge
+      // of its own.
+      SmallVector<std::pair<Use *, BasicBlock *>, 4> Outside;
+      bool All = true;
+      for (Use &U : P.uses()) {
+        auto *I = cast<Instruction>(U.getUser());
+        BasicBlock *From = nullptr;
+        if (auto *Phi = dyn_cast<PHINode>(I)) {
+          From = Phi->getIncomingBlock(U);
+          if (!L.contains(From) && !DT.dominates(S, From->getTerminator()))
+            All = false;
+          else if (L.contains(From) &&
+                   (L.contains(I) || !DT.dominates(S, From->getTerminator())))
+            All = false;
+        } else if (L.contains(I)) {
+          continue;
+        } else if (!DT.dominates(S, U)) {
+          All = false;
+        }
+        if (!All)
+          break;
+        Outside.push_back({&U, From});
+      }
+      if (!All || Outside.empty())
+        continue;
+      for (auto [U, From] : Outside) {
+        Instruction *At = cast<Instruction>(U->getUser());
+        if (From) {
+          if (L.contains(From)) {
+            BasicBlock *To = cast<PHINode>(At)->getParent();
+            From = SplitEdge(From, To, &DT, &LI);
+          }
+          At = From->getTerminator();
+        }
+        IRBuilder<> B(At);
+        U->set(B.CreateSub(S, B.getInt(*C)));
+      }
+      Changed = true;
+    }
+    for (Loop *Sub : L)
+      Changed |= rewrite(*Sub, DT, LI);
+    return Changed;
+  }
+
+  bool runOnFunction(Function &F) override {
+    if (skipFunction(F))
+      return false;
+    auto &LI = getAnalysis<LoopInfoWrapperPass>().getLoopInfo();
+    auto &DT = getAnalysis<DominatorTreeWrapperPass>().getDomTree();
+    bool Changed = false;
+    for (Loop *L : LI)
+      Changed |= rewrite(*L, DT, LI);
+    return Changed;
+  }
+};
+char C166LoopExitValues::ID = 0;
+
 class C166PassConfig : public TargetPassConfig {
 public:
   C166PassConfig(C166TargetMachine &TM, PassManagerBase &PM)
@@ -294,6 +388,8 @@ public:
   void addCodeGenPrepare() override {
     TargetPassConfig::addCodeGenPrepare();
     addPass(new C166ShugeArith());
+    if (getOptLevel() != CodeGenOptLevel::None)
+      addPass(new C166LoopExitValues());
   }
 
   void addPreRegAlloc() override {

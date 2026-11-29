@@ -62,7 +62,8 @@ def SDT_C166Arith32 : SDTypeProfile<2, 4, [SDTCisVT<0, i16>, SDTCisVT<1, i16>,
 def C166add32 : SDNode<"C166ISD::ADD32", SDT_C166Arith32>;
 // Loads and stores through _far/_huge pointers: (offset, page or segment,
 // mode). Mode: bit 0 = far (EXTP) rather than huge (EXTS); bits 1-2 = 0
-// word, 1 zero-extended byte, 2 sign-extended byte.
+// word, 1 zero-extended byte, 2 sign-extended byte, 3 a byte whose high
+// byte is not used (loads only).
 def SDT_C166FarLd : SDTypeProfile<1, 3, [SDTCisVT<0, i16>, SDTCisVT<1, i16>,
                                          SDTCisVT<2, i16>, SDTCisVT<3, i16>]>;
 def SDT_C166FarSt : SDTypeProfile<0, 4, [SDTCisVT<0, i16>, SDTCisVT<1, i16>,
@@ -495,6 +496,8 @@ foreach sp = ["h", "f"] in {
   def FLD#sp#w   : C166Pseudo<(outs GPR:$rd), (ins memop:$off, GPR:$seg), "", []>;
   def FLD#sp#bz  : C166Pseudo<(outs GPRL:$rd), (ins memop:$off, GPR:$seg), "", []>;
   def FLD#sp#bs  : C166Pseudo<(outs GPRL:$rd), (ins memop:$off, GPR:$seg), "", []>;
+  // The byte alone (MOVB), for a compare of bytes (CMPB).
+  def FLD#sp#ba  : C166Pseudo<(outs GPRL:$rd), (ins memop:$off, GPR:$seg), "", []>;
 }
 }
 let mayStore = 1 in {
@@ -546,6 +549,8 @@ def : Pat<(C166farld faraddr:$o, GPR:$s, (i16 4)), (FLDhbs faraddr:$o, GPR:$s)>;
 def : Pat<(C166farld faraddr:$o, GPR:$s, (i16 1)), (FLDfw faraddr:$o, GPR:$s)>;
 def : Pat<(C166farld faraddr:$o, GPR:$s, (i16 3)), (FLDfbz faraddr:$o, GPR:$s)>;
 def : Pat<(C166farld faraddr:$o, GPR:$s, (i16 5)), (FLDfbs faraddr:$o, GPR:$s)>;
+def : Pat<(C166farld faraddr:$o, GPR:$s, (i16 6)), (FLDhba faraddr:$o, GPR:$s)>;
+def : Pat<(C166farld faraddr:$o, GPR:$s, (i16 7)), (FLDfba faraddr:$o, GPR:$s)>;
 def : Pat<(C166farst GPR:$v, faraddr:$o, GPR:$s, (i16 0)),
           (FSThw GPR:$v, faraddr:$o, GPR:$s)>;
 def : Pat<(C166farst GPR:$v, faraddr:$o, GPR:$s, (i16 2)),
