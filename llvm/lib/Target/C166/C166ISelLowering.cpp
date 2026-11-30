@@ -178,6 +178,9 @@ C166TargetLowering::C166TargetLowering(const TargetMachine &TM,
     setOperationAction(Op, MVT::i16, Legal);
   for (unsigned Op : {ISD::UADDSAT, ISD::USUBSAT, ISD::SADDSAT, ISD::SSUBSAT})
     setOperationAction(Op, MVT::i32, Custom);
+  // |a - b| and |a|: SUB, a jump over NEG (ABDU16, ABDS16, ABS16).
+  for (unsigned Op : {ISD::ABDU, ISD::ABDS, ISD::ABS})
+    setOperationAction(Op, MVT::i16, Legal);
   setOperationAction(ISD::SADDO, MVT::i16, Custom);
   setOperationAction(ISD::SSUBO, MVT::i16, Custom);
   // 32 bits: ADD + ADDC (SUB + SUBC), then the V flag, which ADDC sets for

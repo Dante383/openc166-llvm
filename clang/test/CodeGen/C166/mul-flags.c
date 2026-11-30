@@ -17,8 +17,7 @@ long smul(int a, int b) { return (long)a * b; }
 // A zero test of the product jumps on the Z flag of MULU; the high half
 // is read from MDH after the jump.
 // CHECK-LABEL: _mulhi_nz:
-// CHECK:       MOV R4, #7
-// CHECK-NEXT:  MULU R13, R12
+// CHECK:       MULU R13, R12
 // CHECK-NEXT:  JMP cc_EQ,
 // CHECK-NEXT:  ; %bb.1:
 // CHECK-NEXT:  MOV R4, MDH

@@ -380,8 +380,12 @@ public:
       addPass(new C166NearVAList());
       addPass(createInferAddressSpacesPass(0));
     }
-    if (getOptLevel() != CodeGenOptLevel::None)
+    if (getOptLevel() != CodeGenOptLevel::None) {
+      // 32-bit compares as compares of words before the selects on them
+      // become branches.
+      addPass(createC166WideCompares());
       addPass(createC166OverflowSelect());
+    }
     // At every optimisation level: the library calls it replaces are not
     // there without the C runtime. Before CodeGenPrepare, which drops the
     // assumptions that bound a count.
@@ -394,8 +398,11 @@ public:
   void addCodeGenPrepare() override {
     TargetPassConfig::addCodeGenPrepare();
     addPass(new C166ShugeArith());
-    if (getOptLevel() != CodeGenOptLevel::None)
+    if (getOptLevel() != CodeGenOptLevel::None) {
       addPass(new C166LoopExitValues());
+      // After CodeGenPrepare, which would sink the SUB back to its users.
+      addPass(createC166SubBranch());
+    }
   }
 
   // Loads folded into their users first, so that Machine Sinking can move
@@ -416,7 +423,11 @@ public:
   }
 
   // JB/JNB reach only about 256 bytes.
-  void addPreEmitPass() override { addPass(&BranchRelaxationPassID); }
+  void addPreEmitPass() override {
+    if (getOptLevel() != CodeGenOptLevel::None)
+      addPass(createC166MDOperands());
+    addPass(&BranchRelaxationPassID);
+  }
 };
 
 } // namespace

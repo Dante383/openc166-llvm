@@ -518,6 +518,14 @@ def SADDSAT : C166Pseudo<(outs GPR:$rd), (ins GPR:$a, GPR:$b), "",
                          [(set GPR:$rd, (saddsat GPR:$a, GPR:$b))]>;
 def SSUBSAT : C166Pseudo<(outs GPR:$rd), (ins GPR:$a, GPR:$b), "",
                          [(set GPR:$rd, (ssubsat GPR:$a, GPR:$b))]>;
+// |a - b| and |a|: the subtraction, a jump over NEG when it did not borrow
+// (unsigned) or a >= b (signed), and NEG; |a|: JNB a.15 over NEG.
+def ABDU16 : C166Pseudo<(outs GPR:$rd), (ins GPR:$a, GPR:$b), "",
+                        [(set GPR:$rd, (abdu GPR:$a, GPR:$b))]>;
+def ABDS16 : C166Pseudo<(outs GPR:$rd), (ins GPR:$a, GPR:$b), "",
+                        [(set GPR:$rd, (abds GPR:$a, GPR:$b))]>;
+def ABS16 : C166Pseudo<(outs GPR:$rd), (ins GPR:$a), "",
+                       [(set GPR:$rd, (abs GPR:$a))]>;
 // With a constant: ADD rd, #n (no register for it).
 def UADDSATri : C166Pseudo<(outs GPR:$rd), (ins GPR:$a, imm16:$b), "",
                            [(set GPR:$rd, (uaddsat GPR:$a, imm:$b))]>;

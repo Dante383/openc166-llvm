@@ -85,17 +85,17 @@ long three(unsigned a, unsigned b, long x) {
   return x - b;
 }
 
-// x ^ (x >> 1) after a select: one BCMP where the two paths meet (the
-// block is not duplicated into both, where it would be larger).
+// x ^ (x >> 1): one BCMP, first; the select of the limit (a branch on
+// bit 7) only where the sum overflowed a byte.
 // CHECK-LABEL: _sat8:
-// CHECK:       JNB R4.7,
-// CHECK:       MOV R5, #127
-// CHECK:       BCMP R4.8, R4.7
-// CHECK-NEXT:  JMP cc_NN,
+// CHECK:       BCMP R12.8, R12.7
+// CHECK-NEXT:  JMP cc_N,
 // CHECK-NOT:   BCMP
+// CHECK:       JNB R12.7,
+// CHECK:       MOV R4, #127
 // CHECK:       RETS
 // OS-LABEL:    _sat8:
-// OS:          BCMP R4.8, R4.7
+// OS:          BCMP R12.8, R12.7
 // OS-NOT:      BCMP
 // OS:          RETS
 unsigned sat8(unsigned a, unsigned b) {

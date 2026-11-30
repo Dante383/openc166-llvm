@@ -511,7 +511,7 @@ C166AsmPrinter::flagsAlreadySet(const MachineInstr *MI) const {
     return !Last.isDead() && Last.getReg() == R ? CC : std::nullopt;
   }
   if (Prev->getNumExplicitDefs() != 1 || !Prev->getOperand(0).isReg() ||
-      Prev->getOperand(0).getReg() != R)
+      Prev->getOperand(0).getReg() != R || Prev->getOperand(0).isDead())
     return std::nullopt;
   switch (Prev->getOpcode()) {
   // Moves, ALU operations and shifts set Z and N from the value written.
@@ -1007,6 +1007,24 @@ bool C166AsmPrinter::expandPseudo(const MachineInstr *MI) {
          {Op(1), MCOperand::createImm(MI->getOperand(5).getImm() & 0xFFFF)});
     return true;
   }
+  case C166::ABDU16:
+  case C166::ABDS16:
+  case C166::ABS16: {
+    MCSymbol *Done = OutContext.createTempSymbol();
+    MCOperand To = MCOperand::createExpr(MCSymbolRefExpr::create(Done, OutContext));
+    if (MI->getOpcode() == C166::ABS16) {
+      emit(C166::JNBr, {Op(0), MCOperand::createImm(15), To});
+    } else {
+      emit(C166::SUBrr, {Op(0), Op(0), Op(2)});
+      emit(C166::JMPcc,
+           {MCOperand::createImm(MI->getOpcode() == C166::ABDU16 ? C166CC::NC
+                                                                  : C166CC::SGE),
+            To});
+    }
+    emit(C166::NEG, {Op(0), Op(0)});
+    OutStreamer->emitLabel(Done);
+    return true;
+  }
   case C166::UADDSAT:
   case C166::USUBSAT:
   case C166::SADDSAT:
@@ -1116,8 +1134,11 @@ bool C166AsmPrinter::expandPseudo(const MachineInstr *MI) {
   case C166::MULHU16: {
     bool Signed = MI->getOpcode() != C166::MULHU16;
     emit(Signed ? C166::MULrr : C166::MULUrr, {Op(1), Op(2)});
-    emit(MI->getOpcode() == C166::MUL16 ? C166::MOVfromMDL : C166::MOVfromMDH,
-         {Op(0)});
+    // Left out where the next instruction reads MDL/MDH (C166MDOperands).
+    if (!MI->getOperand(0).isDead())
+      emit(MI->getOpcode() == C166::MUL16 ? C166::MOVfromMDL
+                                          : C166::MOVfromMDH,
+           {Op(0)});
     return true;
   }
   case C166::SDIVREM16:
@@ -1161,7 +1182,8 @@ bool C166AsmPrinter::expandPseudo(const MachineInstr *MI) {
     bool Rem = Opc == C166::SREM16 || Opc == C166::UREM16;
     emit(C166::MOVtoMDL, {Op(1)});
     emit(Signed ? C166::DIVr : C166::DIVUr, {Op(2)});
-    emit(Rem ? C166::MOVfromMDH : C166::MOVfromMDL, {Op(0)});
+    if (!MI->getOperand(0).isDead())
+      emit(Rem ? C166::MOVfromMDH : C166::MOVfromMDL, {Op(0)});
     return true;
   }
   default:

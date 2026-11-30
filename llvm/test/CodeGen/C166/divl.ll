@@ -119,7 +119,8 @@ define i16 @nobound(i32 %n, i16 %d) {
 ; CHECK: MOV MDL, R12
 ; CHECK-NEXT: DIVU R13
 ; CHECK-NEXT: MOV {{R[0-9]+}}, MDL
-; CHECK-NEXT: MOV {{R[0-9]+}}, MDH
+; The remainder read where it is added: ADD Rn, MDH (0FE0CH).
+; CHECK-NEXT: ADD {{R[0-9]+}}, 0FE0CH
 ; CHECK-NOT: DIV
 ; CHECK: RET
 define i16 @qr16(i16 %m, i16 %d) {

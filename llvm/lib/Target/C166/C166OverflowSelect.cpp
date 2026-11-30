@@ -7,7 +7,8 @@
 //===----------------------------------------------------------------------===//
 //
 // A select on the overflow bit of an add or subtract (the saturating
-// pattern of __builtin_add_overflow):
+// pattern of __builtin_add_overflow), or on any condition where a side is
+// itself a branch (a min, max or select: l < 0 ? max(a, l) : min(a, l)):
 //
 //   %s = call {i32, i1} @llvm.sadd.with.overflow.i32(%a, %b)
 //   %o = extractvalue %s, 1
@@ -66,6 +67,29 @@ static bool isOverflowBit(Value *C) {
   }
 }
 
+/// Whether I is selected as a branch of its own (no conditional moves).
+static bool isBranchy(Instruction *I) {
+  if (isa<SelectInst>(I))
+    return true;
+  auto *II = dyn_cast<IntrinsicInst>(I);
+  if (!II)
+    return false;
+  switch (II->getIntrinsicID()) {
+  case Intrinsic::smax:
+  case Intrinsic::smin:
+  case Intrinsic::umax:
+  case Intrinsic::umin:
+  case Intrinsic::abs:
+  case Intrinsic::uadd_sat:
+  case Intrinsic::usub_sat:
+  case Intrinsic::sadd_sat:
+  case Intrinsic::ssub_sat:
+    return true;
+  default:
+    return false;
+  }
+}
+
 /// The instructions of BB that only compute the true (or false) values of
 /// Selects: they can move into the block for that side.
 static SmallVector<Instruction *, 8> onlyFor(ArrayRef<SelectInst *> Selects,
@@ -118,8 +142,9 @@ bool C166OverflowSelect::runOnFunction(Function &F) {
     BasicBlock *BB = &*FI;
     for (Instruction &I : *BB) {
       auto *SI = dyn_cast<SelectInst>(&I);
-      if (!SI || !isOverflowBit(SI->getCondition()))
+      if (!SI)
         continue;
+      bool Overflow = isOverflowBit(SI->getCondition());
       // A select of i1 is a logical || or && (ov || t > hi): instruction
       // selection makes a branch on it a branch per condition, where a
       // diamond here would make it a 0/1 value tested again.
@@ -137,6 +162,12 @@ bool C166OverflowSelect::runOnFunction(Function &F) {
       SmallVector<Instruction *, 8> FalseSide = onlyFor(Selects, false, BB);
       // Nothing to move: the select costs no more than a branch would.
       if (TrueSide.empty() && FalseSide.empty())
+        continue;
+      // On another condition, only where a side is itself a branch (a min
+      // or max, a select, a saturating add): l < 0 ? max(a, l) : min(a, l)
+      // compares once on each path, not twice before choosing.
+      if (!Overflow && !any_of(TrueSide, isBranchy) &&
+          !any_of(FalseSide, isBranchy))
         continue;
 
       Instruction *ThenTerm = nullptr, *ElseTerm = nullptr;

@@ -25,6 +25,9 @@ FunctionPass *createC166FlagBranches();
 FunctionPass *createC166FoldLoads();
 FunctionPass *createC166WideShifts();
 FunctionPass *createC166DivL();
+FunctionPass *createC166SubBranch();
+FunctionPass *createC166WideCompares();
+FunctionPass *createC166MDOperands();
 void initializeC166AsmPrinterPass(PassRegistry &);
 void initializeC166DAGToDAGISelLegacyPass(PassRegistry &);
 
