@@ -281,8 +281,12 @@ unsigned C166InstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
   case C166::SREM16:
   case C166::UREM16:
     return 4 + 2 + 4;
+  case C166::MULRND:
+    return 2 + 4 + 4;
   case C166::ADD32:
   case C166::SUB32:
+  case C166::ADDRND:
+  case C166::SUBRND:
     return 2 + 2;
   case C166::ADD32ri:
   case C166::SUB32ri:

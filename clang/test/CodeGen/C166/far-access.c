@@ -145,3 +145,28 @@ unsigned bsearch8(unsigned pag, unsigned p, unsigned x, unsigned y) {
   } while (x < a);
   return p + y + a;
 }
+
+// A product rounded to its high word, added straight from MDH:MDL: bit 15
+// of MDL into the carry, then ADDC (SUBC) with MDH.
+// CHECK-LABEL: _rnd?F
+// CHECK: MULU R14, R13
+// CHECK-NEXT: ADD MDL, 0FE0EH
+// CHECK-NEXT: ADDC R4, MDH
+// CHECK-NEXT: RETS
+unsigned rnd(unsigned y, unsigned a, unsigned b) {
+  return y + (unsigned)(((unsigned long)a * b + 0x8000U) >> 16);
+}
+// CHECK-LABEL: _rnds?F
+// CHECK: ADD MDL, 0FE0EH
+// CHECK-NEXT: SUBC R4, MDH
+unsigned rnds(unsigned y, unsigned a, unsigned b) {
+  return y - (unsigned)(((unsigned long)a * b + 0x8000U) >> 16);
+}
+// CHECK-LABEL: _rnd0?F
+// CHECK: MOV R4, #0
+// CHECK-NEXT: MULU
+// CHECK-NEXT: ADD MDL, 0FE0EH
+// CHECK-NEXT: ADDC R4, MDH
+unsigned rnd0(unsigned a, unsigned b) {
+  return (unsigned)(((unsigned long)a * b + 0x8000U) >> 16);
+}

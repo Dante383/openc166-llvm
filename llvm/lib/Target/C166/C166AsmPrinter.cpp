@@ -803,6 +803,19 @@ bool C166AsmPrinter::expandPseudo(const MachineInstr *MI) {
     emit(Add ? C166::ADDCrr : C166::SUBCrr, {Op(1), Op(5)});
     return true;
   }
+  case C166::MULRND: {
+    unsigned K = MI->getOperand(4).getImm();
+    emit(K & 2 ? C166::MULrr : C166::MULUrr, {Op(2), Op(3)});
+    emit(C166::ADDMDLMDL, {});
+    emit(K & 1 ? C166::SUBCfromMDH : C166::ADDCfromMDH, {Op(0)});
+    return true;
+  }
+  case C166::ADDRND:
+  case C166::SUBRND:
+    emit(C166::ADDrr, {Op(1), Op(1), Op(1)});
+    emit(MI->getOpcode() == C166::ADDRND ? C166::ADDCrr : C166::SUBCrr,
+         {Op(0), Op(4)});
+    return true;
   case C166::ADD32rh:
   case C166::SUB32rh: {
     bool Add = MI->getOpcode() == C166::ADD32rh;

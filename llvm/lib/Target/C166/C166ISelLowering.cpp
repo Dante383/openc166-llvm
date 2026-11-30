@@ -217,6 +217,8 @@ C166TargetLowering::C166TargetLowering(const TargetMachine &TM,
 
   // 32-bit add/subtract become ADD32/SUB32 (ADD+ADDC, SUB+SUBC).
   setOperationAction(ISD::ADD, MVT::i32, Custom);
+  // y +/- the high word of a product rounded (ADDRND, SUBRND).
+  setTargetDAGCombine({ISD::ADD, ISD::SUB});
   setOperationAction(ISD::SUB, MVT::i32, Custom);
 
   setOperationAction(ISD::VASTART, MVT::Other, Custom);
@@ -1197,6 +1199,70 @@ SDValue C166TargetLowering::PerformDAGCombine(SDNode *N,
                                               DAGCombinerInfo &DCI) const {
   SelectionDAG &DAG = DCI.DAG;
   unsigned Opc = N->getOpcode();
+  // y +/- the high word of hi:lo + 8000H, where nothing uses its low word:
+  // that is hi plus bit 15 of lo, which ADD lo, lo puts into the carry for
+  // ADDC (SUBC) y, hi.
+  auto MulOf = [](SDValue Lo, SDValue Hi) {
+    return Lo.getNode() == Hi.getNode() && Lo.getResNo() == 0 &&
+           Hi.getResNo() == 1 &&
+           (Lo.getOpcode() == ISD::UMUL_LOHI ||
+            Lo.getOpcode() == ISD::SMUL_LOHI) &&
+           Lo.hasOneUse() && Hi.hasOneUse();
+  };
+  auto IsRound = [](SDNode *A) {
+    auto *BLo = dyn_cast<ConstantSDNode>(A->getOperand(2));
+    auto *BHi = dyn_cast<ConstantSDNode>(A->getOperand(3));
+    return BLo && BHi && (BLo->getZExtValue() & 0xFFFF) == 0x8000 &&
+           BHi->isZero() && !A->hasAnyUseOfValue(0);
+  };
+  // The rounded high word alone: MULRND with y = 0.
+  if (Opc == C166ISD::ADD32 && IsRound(N) &&
+      MulOf(N->getOperand(0), N->getOperand(1))) {
+    SDLoc DL(N);
+    SDValue M = N->getOperand(0);
+    SDValue R = DAG.getNode(
+        C166ISD::MULRND, DL, MVT::i16, DAG.getConstant(0, DL, MVT::i16),
+        M.getOperand(0), M.getOperand(1),
+        DAG.getTargetConstant(M.getOpcode() == ISD::SMUL_LOHI ? 2 : 0, DL,
+                              MVT::i16));
+    return DCI.CombineTo(N, DAG.getUNDEF(MVT::i16), R);
+  }
+  if ((Opc == ISD::ADD || Opc == ISD::SUB) && N->getValueType(0) == MVT::i16) {
+    for (unsigned I = 0; I != 2; ++I) {
+      if (Opc == ISD::SUB && I == 0)
+        continue;
+      SDValue Y = N->getOperand(1 - I), X = N->getOperand(I);
+      // y +/- MULRND(0, a, b): MULRND(y, a, b).
+      if (X.getOpcode() == C166ISD::MULRND && X.hasOneUse() &&
+          isNullConstant(X.getOperand(0)) &&
+          !(X.getConstantOperandVal(3) & 1))
+        return DAG.getNode(
+            C166ISD::MULRND, SDLoc(N), MVT::i16, Y, X.getOperand(1),
+            X.getOperand(2),
+            DAG.getTargetConstant(X.getConstantOperandVal(3) |
+                                      (Opc == ISD::SUB ? 1 : 0),
+                                  SDLoc(N), MVT::i16));
+      if (X.getOpcode() != C166ISD::ADD32 || X.getResNo() != 1 ||
+          !X.hasOneUse())
+        continue;
+      if (!IsRound(X.getNode()))
+        continue;
+      SDLoc DL(N);
+      // Straight from MDH:MDL where the product is used for this alone.
+      SDValue Lo = X.getOperand(0), Hi = X.getOperand(1);
+      if (MulOf(Lo, Hi)) {
+        unsigned K = (Opc == ISD::SUB ? 1 : 0) |
+                     (Lo.getOpcode() == ISD::SMUL_LOHI ? 2 : 0);
+        return DAG.getNode(C166ISD::MULRND, DL, MVT::i16, Y, Lo.getOperand(0),
+                           Lo.getOperand(1),
+                           DAG.getTargetConstant(K, DL, MVT::i16));
+      }
+      return DAG.getNode(Opc == ISD::ADD ? C166ISD::ADDRND : C166ISD::SUBRND,
+                         DL, DAG.getVTList(MVT::i16, MVT::i16), Y,
+                         X.getOperand(0), X.getOperand(1));
+    }
+    return SDValue();
+  }
   // A compare of bytes (CMPB) uses the low bytes of its operands alone:
   // their extensions can go.
   if (Opc == C166ISD::BRCCB || Opc == C166ISD::SELECT_CCB) {

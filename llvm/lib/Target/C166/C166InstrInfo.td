@@ -83,6 +83,20 @@ def C166farlda : SDNode<"C166ISD::FARLDA", SDT_C166FarLdA,
 def C166farsta : SDNode<"C166ISD::FARSTA", SDT_C166FarStA,
                         [SDNPHasChain, SDNPMayStore, SDNPMemOperand]>;
 def C166sub32 : SDNode<"C166ISD::SUB32", SDT_C166Arith32>;
+// y +/- the high word of (hi:lo + 8000H), the high word of a product
+// rounded: (result, lo destroyed) of (y, lo, hi). ADD lo, lo puts bit 15
+// of lo into C; ADDC/SUBC y, hi adds (subtracts) it with hi.
+def SDT_C166Rnd : SDTypeProfile<2, 3, [SDTCisVT<0, i16>, SDTCisVT<1, i16>,
+                                       SDTCisVT<2, i16>, SDTCisVT<3, i16>,
+                                       SDTCisVT<4, i16>]>;
+def C166addrnd : SDNode<"C166ISD::ADDRND", SDT_C166Rnd>;
+def C166subrnd : SDNode<"C166ISD::SUBRND", SDT_C166Rnd>;
+// The same of a product a * b in MDH:MDL: (y, a, b, kind), kind bit 0 =
+// subtract, bit 1 = signed (MUL).
+def SDT_C166MulRnd : SDTypeProfile<1, 4, [SDTCisVT<0, i16>, SDTCisVT<1, i16>,
+                                          SDTCisVT<2, i16>, SDTCisVT<3, i16>,
+                                          SDTCisVT<4, i16>]>;
+def C166mulrnd : SDNode<"C166ISD::MULRND", SDT_C166MulRnd>;
 // Signed add/subtract with overflow: (result, overflow as 0 or 1).
 def SDT_C166ArithO : SDTypeProfile<2, 2, [SDTCisVT<0, i16>, SDTCisVT<1, i16>,
                                           SDTCisVT<2, i16>, SDTCisVT<3, i16>]>;
@@ -395,6 +409,16 @@ def SUB32 : C166Pseudo<(outs GPR:$lo, GPR:$hi),
                        [(set GPR:$lo, GPR:$hi,
                              (C166sub32 GPR:$alo, GPR:$ahi, GPR:$blo,
                                         GPR:$bhi))]>;
+let Constraints = "$y = $d, $lo = $lod" in {
+def ADDRND : C166Pseudo<(outs GPR:$d, GPR:$lod),
+                        (ins GPR:$y, GPR:$lo, GPR:$hi), "",
+                        [(set GPR:$d, GPR:$lod,
+                              (C166addrnd GPR:$y, GPR:$lo, GPR:$hi))]>;
+def SUBRND : C166Pseudo<(outs GPR:$d, GPR:$lod),
+                        (ins GPR:$y, GPR:$lo, GPR:$hi), "",
+                        [(set GPR:$d, GPR:$lod,
+                              (C166subrnd GPR:$y, GPR:$lo, GPR:$hi))]>;
+}
 // With a constant: ADD lo, #n; ADDC hi, #m (only ADD hi, #m when n is 0),
 // as for pointer + offset with 32-bit pointers.
 def ADD32ri : C166Pseudo<(outs GPR:$lo, GPR:$hi),
@@ -576,7 +600,20 @@ def MOVfromMDL : C166Inst<4, (outs GPR:$rd), (ins), "MOV\t$rd, MDL", []>;
 let Uses = [MDH] in
 def MOVfromMDH : C166Inst<4, (outs GPR:$rd), (ins), "MOV\t$rd, MDH", []>;
 
+// Bit 15 of MDL into C (MDL as a short SFR register, added to itself as
+// memory), and MDH with it into y.
+def ADDMDLMDL : C166Inst<4, (outs), (ins), "ADD\tMDL, 0FE0EH", []>;
+def ADDCfromMDH : C166Inst<4, (outs), (ins GPR:$a), "ADDC\t$a, MDH", []>;
+def SUBCfromMDH : C166Inst<4, (outs), (ins GPR:$a), "SUBC\t$a, MDH", []>;
+
 let Defs = [MDL, MDH, PSW] in {
+// y +/- the high word of a * b + 8000H: MUL(U) a, b; ADD MDL, MDL;
+// ADDC (SUBC) y, MDH.
+let Constraints = "$y = $d" in
+def MULRND : C166Pseudo<(outs GPR:$d),
+                        (ins GPR:$y, GPR:$a, GPR:$b, imm16:$k), "",
+                        [(set GPR:$d, (C166mulrnd GPR:$y, GPR:$a, GPR:$b,
+                                                  timm:$k))]>;
 let isCommutable = 1 in {
 def MUL16   : C166Pseudo<(outs GPR:$rd), (ins GPR:$a, GPR:$b), "",
                          [(set GPR:$rd, (mul GPR:$a, GPR:$b))]>;
