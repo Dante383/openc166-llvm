@@ -407,6 +407,19 @@ defm ASHR : Shift<"ASHR", sra>;
 defm ROL  : Shift<"ROL",  rotl>;
 defm ROR  : Shift<"ROR",  rotr>;
 
+// The instructions use the low four bits of the count: a count masked to
+// them needs no AND, and 16 - n (the bits crossing between the words of a
+// 32-bit shift) is -n.
+multiclass ShiftCount<SDNode node, C166Inst rr> {
+  def : Pat<(node GPR:$x, (and GPR:$n, 15)), (rr GPR:$x, GPR:$n)>;
+  def : Pat<(node GPR:$x, (and (not GPR:$n), 15)), (rr GPR:$x, (CPL GPR:$n))>;
+  def : Pat<(node GPR:$x, (xor (and GPR:$n, 15), 15)), (rr GPR:$x, (CPL GPR:$n))>;
+  def : Pat<(node GPR:$x, (sub 16, GPR:$n)), (rr GPR:$x, (NEG GPR:$n))>;
+}
+defm : ShiftCount<shl, SHLrr>;
+defm : ShiftCount<srl, SHRrr>;
+defm : ShiftCount<sra, ASHRrr>;
+
 // 32-bit add and subtract: ADD + ADDC, SUB + SUBC. The carry passes
 // through the flags, which every register copy changes, so each pair is one
 // pseudo instruction until it is printed.

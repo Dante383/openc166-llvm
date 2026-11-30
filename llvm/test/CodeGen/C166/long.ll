@@ -41,12 +41,14 @@ define i32 @div(i32 %a, i32 %b) {
   ret i32 %r
 }
 
+; A variable count: inline (wide-shift.ll), no ___ashlsi3.
 ; CHECK-LABEL: _shl:
-; CHECK:       CALL ___ashlsi3
+; CHECK:       JNB R14.4,
+; CHECK-NOT:   CALL
 define i32 @shl(i32 %a, i32 %n) {
   %r = shl i32 %a, %n
   ret i32 %r
 }
 
 ; CHECK: EXTRN ___divsi3 : NEAR
-; CHECK: EXTRN ___ashlsi3 : NEAR
+; CHECK-NOT: ___ashlsi3

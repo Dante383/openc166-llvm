@@ -59,6 +59,8 @@ static __inline__ __attribute__((__always_inline__)) unsigned int
 _prior(unsigned int __value) {
   unsigned int __r;
   __asm__("PRIOR %0, %1" : "=r"(__r) : "r"(__value));
+  /* So that 16 - _prior(x) is known to be 1..16. */
+  __builtin_assume(__r < 16);
   return __r;
 }
 

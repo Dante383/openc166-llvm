@@ -382,6 +382,10 @@ public:
     }
     if (getOptLevel() != CodeGenOptLevel::None)
       addPass(createC166OverflowSelect());
+    // At every optimisation level: the library calls it replaces are not
+    // there without the C runtime. Before CodeGenPrepare, which drops the
+    // assumptions that bound a count.
+    addPass(createC166WideShifts());
     TargetPassConfig::addIRPasses();
   }
 

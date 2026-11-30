@@ -25,6 +25,7 @@ add_llvm_target(C166CodeGen
   C166SelectionDAGInfo.cpp
   C166Subtarget.cpp
   C166TargetMachine.cpp
+  C166WideShifts.cpp
 
   LINK_COMPONENTS
   Analysis
