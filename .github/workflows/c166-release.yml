@@ -7,13 +7,26 @@
 #
 # While the back end changes often, a tag builds linux-x86_64 only; the
 # other platforms (linux-arm64, windows-x86_64, macos-arm64) are built by
-# hand, with "all platforms" ticked.
+# hand, with "all platforms" ticked. A push to c166 that changes the back
+# end builds and tests linux-x86_64 without publishing anything.
 
 name: C166 release
 
 on:
   push:
     tags: ["v[0-9]*"]
+    # A push to c166 that changes the back end builds and tests
+    # linux-x86_64 (no release): a check, and the compiler cache on the
+    # default branch, the only one a tag's run can restore, stays fresh.
+    branches: [c166]
+    paths:
+      - "llvm/lib/Target/C166/**"
+      - "llvm/test/CodeGen/C166/**"
+      - "clang/lib/**/C166*"
+      - "clang/lib/Headers/c166.h"
+      - "clang/test/**/*c166*"
+      - "clang/test/CodeGen/C166/**"
+      - ".github/workflows/c166-release.yml"
   workflow_dispatch:
     inputs:
       openc166:
@@ -84,13 +97,14 @@ jobs:
       - name: Tools (macOS)
         if: runner.os == 'macOS'
         run: brew install ninja
-      # Compiled objects kept between runs (not on Windows: MSVC).
+      # Compiled objects kept between runs: ccache, and sccache for MSVC
+      # (the Windows build took 45-55 minutes without one).
       - name: ccache
-        if: runner.os != 'Windows'
         uses: hendrikmuhs/ccache-action@v1.2
         with:
           key: ${{ matrix.platform }}
           max-size: 2G
+          variant: ${{ runner.os == 'Windows' && 'sccache' || 'ccache' }}
       - name: MSVC (Windows)
         if: runner.os == 'Windows'
         uses: ilammy/msvc-dev-cmd@v1
@@ -104,7 +118,12 @@ jobs:
             Linux) extra+=(-DLLVM_STATIC_LINK_CXX_STDLIB=ON -DLLVM_CCACHE_BUILD=ON) ;;
             macOS) extra+=(-DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DLLVM_CCACHE_BUILD=ON) ;;
             Windows) extra+=(-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
-                             -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl) ;;
+                             -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl
+                             -DCMAKE_C_COMPILER_LAUNCHER=sccache
+                             -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
+                             # sccache can't cache /Zi (a shared PDB).
+                             -DCMAKE_POLICY_DEFAULT_CMP0141=NEW
+                             -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded) ;;
           esac
           cmake -S llvm-project/llvm -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
