@@ -4,6 +4,10 @@
 # Run by hand (Actions > C166 release > Run workflow) to build and check
 # the packages, which are kept as workflow artifacts. Pushing a tag v<x.y.z>
 # also publishes them as the GitHub release v<x.y.z>.
+#
+# While the back end changes often, a tag builds linux-x86_64 only; the
+# other platforms (linux-arm64, windows-x86_64, macos-arm64) are built by
+# hand, with "all platforms" ticked.
 
 name: C166 release
 
@@ -13,8 +17,12 @@ on:
   workflow_dispatch:
     inputs:
       openc166:
-        description: openc166 tag or branch to bundle
-        default: v0.7.4
+        description: openc166 tag or branch to bundle (empty for the one tags use)
+        default: ""
+      all_platforms:
+        description: all platforms, not only linux-x86_64
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -32,12 +40,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # 22.04: the Linux binaries run on glibc 2.35 and later.
-          - { os: ubuntu-22.04, platform: linux-x86_64 }
-          - { os: ubuntu-22.04-arm, platform: linux-arm64 }
-          - { os: windows-2022, platform: windows-x86_64 }
-          - { os: macos-15, platform: macos-arm64 }
+        # 22.04: the Linux binaries run on glibc 2.35 and later.
+        include: >-
+          ${{ fromJSON(inputs.all_platforms && '[
+            {"os": "ubuntu-22.04", "platform": "linux-x86_64"},
+            {"os": "ubuntu-22.04-arm", "platform": "linux-arm64"},
+            {"os": "windows-2022", "platform": "windows-x86_64"},
+            {"os": "macos-15", "platform": "macos-arm64"}]'
+            || '[{"os": "ubuntu-22.04", "platform": "linux-x86_64"}]') }}
     defaults:
       run:
         shell: bash
