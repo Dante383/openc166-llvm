@@ -241,6 +241,12 @@ def MOVar  : C166Inst<4, (outs), (ins absaddr:$addr, GPR:$rs),
                       "MOV\t$addr, $rs", []>;
 def MOVBar : C166Inst<4, (outs), (ins absaddr:$addr, GPRLlo:$rs),
                       "MOVB\t$addr, $rs", []>;
+// 0 and 0FFFFH stored from the constant registers ZEROS and ONES, with no
+// register to load first.
+def MOVaZ  : C166Inst<4, (outs), (ins absaddr:$addr), "MOV\t$addr, ZEROS", []>;
+def MOVaO  : C166Inst<4, (outs), (ins absaddr:$addr), "MOV\t$addr, ONES", []>;
+def MOVBaZ : C166Inst<4, (outs), (ins absaddr:$addr), "MOVB\t$addr, ZEROS", []>;
+def MOVBaO : C166Inst<4, (outs), (ins absaddr:$addr), "MOVB\t$addr, ONES", []>;
 }
 
 def MOVBZ : C166Inst<2, (outs GPR:$rd), (ins GPRLlo:$rs), "MOVBZ\t$rd, $rs",
@@ -295,9 +301,20 @@ multiclass AbsAccess<dag a, dag op> {
   def : Pat<(truncstorei8 GPR:$v, a),
             !con(!setdagop(op, MOVBar), (MOVBar GPR:$v))>;
 }
+multiclass AbsConstStore<dag a, dag op> {
+  def : Pat<(store (i16 0), a), !setdagop(op, MOVaZ)>;
+  def : Pat<(store (i16 -1), a), !setdagop(op, MOVaO)>;
+  def : Pat<(truncstorei8 (i16 0), a), !setdagop(op, MOVBaZ)>;
+  def : Pat<(truncstorei8 (i16 255), a), !setdagop(op, MOVBaO)>;
+  def : Pat<(truncstorei8 (i16 -1), a), !setdagop(op, MOVBaO)>;
+}
 let AddedComplexity = 10 in {
 defm : AbsAccess<(C166Wrapper tglobaladdr:$g), (ins tglobaladdr:$g)>;
 defm : AbsAccess<(i16 imm:$a), (ins imm:$a)>;
+}
+let AddedComplexity = 15 in {
+defm : AbsConstStore<(C166Wrapper tglobaladdr:$g), (ins tglobaladdr:$g)>;
+defm : AbsConstStore<(i16 imm:$a), (ins imm:$a)>;
 }
 
 def : Pat<(sext_inreg GPR:$r, i8), (MOVBS GPR:$r)>;
@@ -492,6 +509,23 @@ def SAT32 : C166Pseudo<(outs GPR:$lo, GPR:$hi),
                              (C166sat32 GPR:$alo, GPR:$ahi, GPR:$blo,
                                         GPR:$bhi, timm:$mode))]>;
 
+// Rd := Rd op [Rw] and Rd := Rd op [Rw+] with Rw in R1..R3, and the same
+// through a _far/_huge pointer (EXTP/EXTS Rseg, #1 first; $far is 1 for
+// EXTP). Made from a load and its one use by C166FoldLoads.
+let Defs = [PSW], mayLoad = 1 in
+foreach op = ["ADD", "SUB", "AND", "OR", "XOR"] in {
+  let Constraints = "$src = $rd" in {
+    def op#"rind" : C166Inst<2, (outs GPR:$rd), (ins GPR:$src, GPRI:$p),
+                             op#"\t$rd, [$p]", []>;
+    def op#"fi"   : C166Pseudo<(outs GPR:$rd),
+                               (ins GPR:$src, GPRI:$p, GPR:$seg, imm16:$far),
+                               "", []>;
+  }
+  let Constraints = "$src = $rd, $p = $wb" in
+  def op#"rpi" : C166Inst<2, (outs GPR:$rd, GPRI:$wb), (ins GPR:$src, GPRI:$p),
+                          op#"\t$rd, [$p+]", []>;
+}
+
 // Read-modify-write on memory: mem := mem op Rs, and bits of bit-addressable
 // memory. Selected in C++ (C166DAGToDAGISel::tryRMW), since a load and a
 // store fused into one instruction are not a TableGen pattern.
@@ -652,6 +686,12 @@ def CMPBri : C166Inst<4, (outs), (ins GPRLlo:$a, imm16:$b), "CMPB\t$a, #$b",
                       []>;
 def CMPBra : C166Inst<4, (outs), (ins GPRLlo:$a, absaddr:$b), "CMPB\t$a, $b",
                       []>;
+def CMPrind  : C166Inst<2, (outs), (ins GPR:$a, GPR:$p), "CMP\t$a, [$p]", []>;
+def CMPBrind : C166Inst<2, (outs), (ins GPRLlo:$a, GPR:$p), "CMPB\t$a, [$p]",
+                        []>;
+// Compare, then decrement (increment) the register by 1.
+def CMPD1ri : C166Inst<4, (outs), (ins GPR:$a, imm16:$b), "CMPD1\t$a, #$b", []>;
+def CMPI1ri : C166Inst<4, (outs), (ins GPR:$a, imm16:$b), "CMPI1\t$a, #$b", []>;
 def JMPcc : C166Inst<4, (outs), (ins cccode:$cc, brtarget:$dst),
                      "JMP\t$cc, $dst", []>;
 
@@ -686,6 +726,23 @@ let mayLoad = 1 in
 def BRCCBra : C166Pseudo<(outs),
                          (ins GPRL:$a, absaddr:$b, cccode:$cc, brtarget:$dst),
                          "", []>;
+// With a word or byte at [Rw] (Rw in R1..R3), and through a _far/_huge
+// pointer (EXTP/EXTS Rseg, #1 before the CMP; $far is 1 for EXTP). Made
+// by C166FoldLoads.
+let mayLoad = 1 in {
+def BRCCrind  : C166Pseudo<(outs),
+                           (ins GPR:$a, GPRI:$p, cccode:$cc, brtarget:$dst),
+                           "", []>;
+def BRCCBrind : C166Pseudo<(outs),
+                           (ins GPRL:$a, GPRI:$p, cccode:$cc, brtarget:$dst),
+                           "", []>;
+def BRCCfi  : C166Pseudo<(outs),
+                         (ins GPR:$a, GPRI:$p, GPR:$seg, imm16:$far,
+                              cccode:$cc, brtarget:$dst), "", []>;
+def BRCCBfi : C166Pseudo<(outs),
+                         (ins GPRL:$a, GPRI:$p, GPR:$seg, imm16:$far,
+                              cccode:$cc, brtarget:$dst), "", []>;
+}
 }
 // BCMP r.b1, r.b2 + JMP cc_N/cc_NN: whether two bits of a register differ
 // (BCMP sets N to their XOR), for (x ^ (x >> n)) & (1 << b2) (C166FlagBranches).

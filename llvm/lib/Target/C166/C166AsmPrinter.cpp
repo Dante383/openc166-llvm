@@ -101,6 +101,8 @@ private:
   std::optional<unsigned> flagsAlreadySet(const MachineInstr *MI) const;
   std::optional<unsigned> carryAlreadySet(const MachineInstr *MI) const;
   std::optional<unsigned> compareAlreadyMade(const MachineInstr *MI) const;
+  const MachineInstr *stepFor(const MachineInstr *Branch) const;
+  bool stepAbsorbed(const MachineInstr *Step) const;
   // A branch on the overflow of the SADDO/SSUBO just printed, which is
   // printed as JMP cc_V / cc_NV on the flags of its ADD or SUB.
   const MachineInstr *OverflowBranch = nullptr;
@@ -173,9 +175,27 @@ MCSymbol *C166AsmPrinter::symbolFor(const GlobalValue *GV) {
 }
 
 // Operands of inline assembly: %0 prints a register, a number or a
-// symbol (with "i"(&var), the A166 name of var).
+// symbol (with "i"(&var), the A166 name of var). %S0 prints a source
+// operand for MOV reg, ...: a register, ZEROS for 0, ONES for 0FFFFH, or
+// #n for another constant (for "ri" operands).
 bool C166AsmPrinter::PrintAsmOperand(const MachineInstr *MI, unsigned OpNo,
                                      const char *ExtraCode, raw_ostream &OS) {
+  if (ExtraCode && ExtraCode[0] == 'S' && !ExtraCode[1] &&
+      MI->getOperand(OpNo).isImm()) {
+    int64_t V = MI->getOperand(OpNo).getImm() & 0xFFFF;
+    if (V == 0) {
+      OS << "ZEROS";
+      return false;
+    }
+    if (V == 0xFFFF) {
+      OS << "ONES";
+      return false;
+    }
+    OS << '#';
+    return PrintAsmOperand(MI, OpNo, nullptr, OS);
+  }
+  if (ExtraCode && ExtraCode[0] == 'S' && !ExtraCode[1])
+    return PrintAsmOperand(MI, OpNo, nullptr, OS);
   if (ExtraCode && ExtraCode[0])
     return AsmPrinter::PrintAsmOperand(MI, OpNo, ExtraCode, OS);
   const MachineOperand &MO = MI->getOperand(OpNo);
@@ -324,6 +344,7 @@ static bool isMove(unsigned Opc) {
   case C166::MOVar: case C166::MOVBar: case C166::MOVBZ: case C166::MOVBS:
   case C166::MOVBZra: case C166::MOVBSra: case C166::MOVrind:
   case C166::MOVind: case C166::MOVBrind: case C166::MOVBind:
+  case C166::MOVaZ: case C166::MOVaO: case C166::MOVBaZ: case C166::MOVBaO:
     return true;
   default:
     return false;
@@ -346,6 +367,8 @@ static const MachineInstr *prevReal(const MachineInstr *MI) {
 ///    every flag as CMP would, so cc itself.
 std::optional<unsigned>
 C166AsmPrinter::carryAlreadySet(const MachineInstr *MI) const {
+  if (MI->getOpcode() != C166::BRCCrr && MI->getOpcode() != C166::BRCCri)
+    return std::nullopt;
   bool Imm = MI->getOpcode() == C166::BRCCri;
   if (!MI->getOperand(0).isReg())
     return std::nullopt;
@@ -503,12 +526,28 @@ C166AsmPrinter::compareAlreadyMade(const MachineInstr *MI) const {
   auto T = Pred->getFirstTerminator();
   if (T == Pred->end() || T->getOpcode() != MI->getOpcode())
     return std::nullopt;
+  // The memory compares (CMP Rn, [Rw], with EXTP/EXTS): the same operands.
+  switch (MI->getOpcode()) {
+  case C166::BRCCrind: case C166::BRCCBrind: case C166::BRCCfi:
+  case C166::BRCCBfi: {
+    for (auto I = std::next(T); I != Pred->end(); ++I)
+      if (!I->isDebugInstr() && I->getOpcode() != C166::JMP)
+        return std::nullopt;
+    unsigned N = MI->getNumExplicitOperands();
+    for (unsigned I = 0; I + 2 < N; ++I)
+      if (!MI->getOperand(I).isIdenticalTo(T->getOperand(I)))
+        return std::nullopt;
+    return MI->getOperand(N - 2).getImm();
+  }
+  default:
+    break;
+  }
   for (auto I = std::next(T); I != Pred->end(); ++I)
     if (!I->isDebugInstr() && I->getOpcode() != C166::JMP)
       return std::nullopt;
   // That BRCC must have printed its CMP: not after an operation whose flags
   // it reused, and not as the jump on an overflow bit.
-  if (flagsAlreadySet(&*T) || carryAlreadySet(&*T))
+  if (flagsAlreadySet(&*T) || carryAlreadySet(&*T) || stepFor(&*T))
     return std::nullopt;
   for (const MachineInstr &I : *Pred)
     switch (I.getOpcode()) {
@@ -520,10 +559,63 @@ C166AsmPrinter::compareAlreadyMade(const MachineInstr *MI) const {
   unsigned CC = MI->getOperand(2).getImm();
   if (A.isIdenticalTo(PA) && B.isIdenticalTo(PB))
     return CC;
-  if (MI->getOpcode() == C166::BRCCrr && A.isIdenticalTo(PB) &&
+  if ((MI->getOpcode() == C166::BRCCrr || MI->getOpcode() == C166::BRCCBrr) &&
+      A.isIdenticalTo(PB) &&
       B.isIdenticalTo(PA))
     return C166CC::swap(CC);
   return std::nullopt;
+}
+
+/// For BRCC x, #k, cc_EQ/cc_NE: the SUB x, #1 (ADD x, #1) before it in the
+/// block, if nothing between reads or writes x. The BRCC is then printed as
+/// CMPD1 x, #k+1 (CMPI1 x, #k-1), which compares x before the step and
+/// then steps it, and the SUB (ADD) is left out: a loop counter's step and
+/// test in one instruction. Not when the SUB is right before the BRCC and
+/// k is 0, where the SUB's own flags serve.
+const MachineInstr *
+C166AsmPrinter::stepFor(const MachineInstr *Branch) const {
+  if (Branch->getOpcode() != C166::BRCCri || !Branch->getOperand(1).isImm())
+    return nullptr;
+  unsigned CC = Branch->getOperand(2).getImm();
+  if (CC != C166CC::EQ && CC != C166CC::NE)
+    return nullptr;
+  Register X = Branch->getOperand(0).getReg();
+  const TargetRegisterInfo *TRI = MF->getSubtarget().getRegisterInfo();
+  for (const MachineInstr *P = prevReal(Branch); P; P = prevReal(P)) {
+    if (!P->modifiesRegister(X, TRI)) {
+      if (P->readsRegister(X, TRI) || P->isCall() || P->isInlineAsm())
+        return nullptr;
+      continue;
+    }
+    unsigned Opc = P->getOpcode();
+    if ((Opc != C166::SUBri && Opc != C166::ADDri) ||
+        P->getOperand(0).getReg() != X || !P->getOperand(2).isImm() ||
+        (P->getOperand(2).getImm() & 0xFFFF) != 1)
+      return nullptr;
+    if (prevReal(Branch) == P && (Branch->getOperand(1).getImm() & 0xFFFF) == 0)
+      return nullptr;
+    return P;
+  }
+  return nullptr;
+}
+
+/// Whether a SUB x, #1 (ADD x, #1) is left out for the CMPD1 (CMPI1) of a
+/// BRCC after it (stepFor).
+bool C166AsmPrinter::stepAbsorbed(const MachineInstr *Step) const {
+  unsigned Opc = Step->getOpcode();
+  if ((Opc != C166::SUBri && Opc != C166::ADDri) ||
+      !Step->getOperand(2).isImm() ||
+      (Step->getOperand(2).getImm() & 0xFFFF) != 1)
+    return false;
+  Register X = Step->getOperand(0).getReg();
+  const TargetRegisterInfo *TRI = MF->getSubtarget().getRegisterInfo();
+  for (const MachineInstr *N = Step->getNextNode(); N; N = N->getNextNode()) {
+    if (N->isDebugInstr())
+      continue;
+    if (N->readsRegister(X, TRI) || N->modifiesRegister(X, TRI))
+      return stepFor(N) == Step;
+  }
+  return false;
 }
 
 /// The pseudo instructions that stand for a short sequence, kept whole so
@@ -620,6 +712,14 @@ struct FarAccess {
 };
 std::optional<FarAccess> farAccess(const MachineInstr &MI) {
   switch (MI.getOpcode()) {
+  // Memory operands through a far pointer: (.., ptr, seg, far, ..).
+  case C166::BRCCfi: case C166::BRCCBfi:
+    return FarAccess{MI.getOperand(3).getImm() != 0, MI.getOperand(2).getReg(),
+                     1};
+  case C166::ADDfi: case C166::SUBfi: case C166::ANDfi: case C166::ORfi:
+  case C166::XORfi:
+    return FarAccess{MI.getOperand(4).getImm() != 0, MI.getOperand(3).getReg(),
+                     1};
   case C166::FLDhw: case C166::FLDhba: case C166::FSThw: case C166::FSThb:
     return FarAccess{false, MI.getOperand(3).getReg(), 1};
   case C166::FLDfw: case C166::FLDfba: case C166::FSTfw: case C166::FSTfb:
@@ -655,7 +755,8 @@ void C166AsmPrinter::emitFarExt(const MachineInstr *MI) {
     if (!B || B->Far != A.Far || B->Seg != A.Seg || Used + 1 > 4)
       break;
     // A load into the segment register ends the run.
-    if (Prev->mayLoad() && TRI->regsOverlap(Prev->getOperand(0).getReg(), A.Seg))
+    if (Prev->getNumExplicitDefs() && Prev->getOperand(0).isReg() &&
+        TRI->regsOverlap(Prev->getOperand(0).getReg(), A.Seg))
       break;
     N = Used + 1;
     Used += B->Count;
@@ -663,7 +764,7 @@ void C166AsmPrinter::emitFarExt(const MachineInstr *MI) {
     Prev = Next;
   }
   emit(A.Far ? C166::EXTPr : C166::EXTSr,
-       {lowerOperand(MI->getOperand(3)), MCOperand::createImm(N)});
+       {MCOperand::createReg(A.Seg), MCOperand::createImm(N)});
 }
 
 bool C166AsmPrinter::expandPseudo(const MachineInstr *MI) {
@@ -694,6 +795,14 @@ bool C166AsmPrinter::expandPseudo(const MachineInstr *MI) {
       emit(C166::JMPcc, {MCOperand::createImm(OverflowCond), Op(3)});
       return true;
     }
+    if (const MachineInstr *Step = stepFor(MI)) {
+      bool Down = Step->getOpcode() == C166::SUBri;
+      int64_t K = MI->getOperand(1).getImm() + (Down ? 1 : -1);
+      emit(Down ? C166::CMPD1ri : C166::CMPI1ri,
+           {Op(0), MCOperand::createImm(K & 0xFFFF)});
+      emit(C166::JMPcc, {Op(2), Op(3)});
+      return true;
+    }
     // CMP Rn, #0 after an instruction that has just set the flags from Rn
     // is left out (Z and N already say what CMP would), and so is a CMP
     // whose carry (or all of whose flags) an ADD or SUB just before gave,
@@ -716,12 +825,48 @@ bool C166AsmPrinter::expandPseudo(const MachineInstr *MI) {
   case C166::BRCCBrr:
   case C166::BRCCBri:
   case C166::BRCCBra: {
+    // The compare the block before has just made is left out.
+    if (std::optional<unsigned> CC = compareAlreadyMade(MI)) {
+      emit(C166::JMPcc, {MCOperand::createImm(*CC), Op(3)});
+      return true;
+    }
     unsigned Cmp = MI->getOpcode() == C166::BRCCra    ? C166::CMPra
                    : MI->getOpcode() == C166::BRCCBrr ? C166::CMPBrr
                    : MI->getOpcode() == C166::BRCCBri ? C166::CMPBri
                                                       : C166::CMPBra;
     emit(Cmp, {Op(0), Op(1)});
     emit(C166::JMPcc, {Op(2), Op(3)});
+    return true;
+  }
+  case C166::BRCCrind:
+  case C166::BRCCBrind:
+  case C166::BRCCfi:
+  case C166::BRCCBfi: {
+    unsigned Opc = MI->getOpcode();
+    unsigned N = MI->getNumExplicitOperands();
+    if (std::optional<unsigned> CC = compareAlreadyMade(MI)) {
+      emit(C166::JMPcc, {MCOperand::createImm(*CC), Op(N - 1)});
+      return true;
+    }
+    if (Opc == C166::BRCCfi || Opc == C166::BRCCBfi)
+      emitFarExt(MI);
+    bool Byte = Opc == C166::BRCCBrind || Opc == C166::BRCCBfi;
+    emit(Byte ? C166::CMPBrind : C166::CMPrind, {Op(0), Op(1)});
+    emit(C166::JMPcc, {Op(N - 2), Op(N - 1)});
+    return true;
+  }
+  case C166::ADDfi: case C166::SUBfi: case C166::ANDfi: case C166::ORfi:
+  case C166::XORfi: {
+    emitFarExt(MI);
+    unsigned Ind;
+    switch (MI->getOpcode()) {
+    case C166::ADDfi: Ind = C166::ADDrind; break;
+    case C166::SUBfi: Ind = C166::SUBrind; break;
+    case C166::ANDfi: Ind = C166::ANDrind; break;
+    case C166::ORfi:  Ind = C166::ORrind;  break;
+    default:          Ind = C166::XORrind; break;
+    }
+    emit(Ind, {Op(0), Op(1), Op(2)});
     return true;
   }
   case C166::FLDhw: case C166::FLDhbz: case C166::FLDhbs:
@@ -972,6 +1117,8 @@ void C166AsmPrinter::emitInstruction(const MachineInstr *MI) {
   if (CPChanged && usesGPR(MI))
     OutStreamer->emitRawText("\tNOP");
   CPChanged = MI->getOpcode() == C166::BANKIN;
+  if (stepAbsorbed(MI))
+    return;
   if (expandPseudo(MI))
     return;
   MCInst Inst;

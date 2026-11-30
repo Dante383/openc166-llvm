@@ -57,6 +57,11 @@ def GPR : RegisterClass<"C166", [i16], 16,
 def GPRL : RegisterClass<"C166", [i16], 16,
                          (add R4, R5, R1, R2, R3, R6, R7, R0)>;
 
+// Pointers in R1..R3, which ADD, SUB, CMP and the other two-operand
+// instructions take as [Rw] and [Rw+] (R0, also allowed there, is the user
+// stack pointer).
+def GPRI : RegisterClass<"C166", [i16], 16, (add R1, R2, R3)>;
+
 def CCR : RegisterClass<"C166", [i16], 16, (add PSW)> {
   let CopyCost = -1;
   let isAllocatable = 0;

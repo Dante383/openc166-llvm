@@ -392,6 +392,13 @@ public:
       addPass(new C166LoopExitValues());
   }
 
+  // Loads folded into their users first, so that Machine Sinking can move
+  // what that leaves out of loops.
+  void addMachineSSAOptimization() override {
+    addPass(createC166FoldLoads());
+    TargetPassConfig::addMachineSSAOptimization();
+  }
+
   void addPreRegAlloc() override {
     if (getOptLevel() != CodeGenOptLevel::None)
       addPass(createC166FlagBranches());

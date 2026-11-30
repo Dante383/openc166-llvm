@@ -76,10 +76,10 @@ _mulu32(unsigned int __x, unsigned int __y) {
 #define __C166_DIVL(__insn, __res, __x, __y)                                   \
   ({                                                                           \
     unsigned int __r;                                                          \
-    __asm__("MOV MDL, %1\n\tMOV MDH, %2\n\t" __insn " %3\n\tMOV %0, " __res     \
+    __asm__("MOV MDL, %S1\n\tMOV MDH, %S2\n\t" __insn " %3\n\tMOV %0, " __res   \
             : "=r"(__r)                                                        \
-            : "r"((unsigned int)(__x)),                                        \
-              "r"((unsigned int)((unsigned long)(__x) >> 16)), "r"(__y));      \
+            : "ri"((unsigned int)(__x)),                                       \
+              "ri"((unsigned int)((unsigned long)(__x) >> 16)), "r"(__y));     \
     __r;                                                                       \
   })
 #define _div32(x, y) ((int)__C166_DIVL("DIVL", "MDL", (long)(x), (int)(y)))

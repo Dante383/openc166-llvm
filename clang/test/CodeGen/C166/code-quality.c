@@ -69,9 +69,11 @@ int countdown(int n) {
   return 0;
 }
 
-// Loads that step a pointer: MOV Rd, [Rs+].
+// Loads that step a pointer, added from memory: ADD Rd, [Rw+] (Rw in
+// R1..R3), and the counter stepped and tested by CMPD1.
 // CHECK-LABEL: _sum:
-// CHECK:       MOV R{{[0-9]+}}, [R12+]
+// CHECK:       ADD R{{[0-9]+}}, [R{{[1-3]}}+]
+// CHECK-NEXT:  CMPD1 R{{[0-9]+}}, #1
 int sum(const int *p, int n) {
   int s = 0;
   while (n--)

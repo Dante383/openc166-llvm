@@ -436,6 +436,19 @@ static void foldBooleanTest(SDValue &LHS, SDValue &RHS, unsigned &Cond) {
 
 /// A load from a global or a fixed address that CMP or CMPB can take as
 /// its second operand: the width loaded (16 or 8), or 0.
+/// A byte read through a pointer (extended to a word) used only here; not
+/// one from a fixed address or a global, such as a bit (JB/JNB patterns).
+static bool isByteLoad(SDValue V) {
+  auto *L = dyn_cast<LoadSDNode>(V);
+  if (!L || V.getResNo() != 0 || !V.hasOneUse() || !L->isUnindexed() ||
+      L->getValueType(0) != MVT::i16 || L->getMemoryVT() != MVT::i8 ||
+      L->getExtensionType() == ISD::NON_EXTLOAD)
+    return false;
+  SDValue P = L->getBasePtr();
+  return P.getOpcode() != C166ISD::WRAPPER && !isa<ConstantSDNode>(P) &&
+         !isa<GlobalAddressSDNode>(P) && !isa<FrameIndexSDNode>(P);
+}
+
 static unsigned memOperandWidth(SDValue V) {
   auto *L = dyn_cast<LoadSDNode>(V);
   if (!L || V.getResNo() != 0 || !V.hasOneUse() || !L->isUnindexed() ||
@@ -488,7 +501,9 @@ static bool byteCompare(SDValue &LHS, SDValue &RHS, unsigned &Cond,
       S.Sext = C >= -128 && C < 128;
       return S;
     }
-    if (Second && memOperandWidth(V) == 8) {
+    // A byte read: compared as a byte, it needs no extension (and on the
+    // right, CMPB can read it from memory).
+    if ((Second && memOperandWidth(V) == 8) || isByteLoad(V)) {
       auto *L = cast<LoadSDNode>(V);
       S.Zext = L->getExtensionType() == ISD::ZEXTLOAD;
       S.Sext = L->getExtensionType() == ISD::SEXTLOAD;
@@ -527,6 +542,12 @@ static bool byteCompare(SDValue &LHS, SDValue &RHS, unsigned &Cond,
   };
   if (isa<ConstantSDNode>(LHS))
     return false;
+  // A byte read on the left goes to the right, where CMPB takes it as a
+  // memory operand.
+  if (isByteLoad(LHS) && !isByteLoad(RHS) && !isa<ConstantSDNode>(RHS)) {
+    std::swap(LHS, RHS);
+    Cond = C166CC::swap(Cond);
+  }
   Side L = Look(LHS, false), R = Look(RHS, true);
   if (!L.Saves && !R.Saves)
     return false;
@@ -1276,6 +1297,16 @@ SDValue C166TargetLowering::PerformDAGCombine(SDNode *N,
           (V.getOpcode() == ISD::SIGN_EXTEND_INREG &&
            cast<VTSDNode>(V.getOperand(1))->getVT() == MVT::i8)) {
         Ops[I] = V.getOperand(0);
+        Changed = true;
+      } else if (isByteLoad(V) &&
+                 cast<LoadSDNode>(V)->getExtensionType() != ISD::EXTLOAD) {
+        // A byte read through a pointer: MOVB alone.
+        auto *L = cast<LoadSDNode>(V);
+        SDValue New = DAG.getExtLoad(ISD::EXTLOAD, SDLoc(V), MVT::i16,
+                                     L->getChain(), L->getBasePtr(), MVT::i8,
+                                     L->getMemOperand());
+        DAG.ReplaceAllUsesOfValueWith(V.getValue(1), New.getValue(1));
+        Ops[I] = New;
         Changed = true;
       }
     }

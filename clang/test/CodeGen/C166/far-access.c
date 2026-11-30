@@ -89,12 +89,13 @@ unsigned srch(const unsigned _shuge *p, unsigned x) {
 
 // A search whose position is used after the loop: one induction variable,
 // not a second one that LSR's own cost model finds worse.
+// The word is compared in memory (CMP Rn, [Rw]) and read again after the
+// loop.
 // CHECK-LABEL: _pos?F
 // CHECK: ?LBB{{[0-9_]+}}:
-// CHECK: SUB R{{[0-9]+}}, #2
+// CHECK: SUB R[[P:[1-3]]], #2
 // CHECK-NEXT: EXTS
-// CHECK-NEXT: MOV
-// CHECK-NEXT: CMP
+// CHECK-NEXT: CMP R{{[0-9]+}}, [R[[P]]]
 // CHECK-NEXT: JMP cc_ULT
 unsigned pos(unsigned seg, unsigned first, unsigned n, unsigned x) {
   unsigned p = first + 2 * n;
@@ -110,12 +111,13 @@ unsigned pos(unsigned seg, unsigned first, unsigned n, unsigned x) {
 // loop: no copy of it in every step, and [Rw+#2] after the loop.
 // CHECK-LABEL: _next?F
 // CHECK: ?LBB{{[0-9_]+}}:
-// CHECK: SUB R13, #2
+// CHECK: SUB R[[P:[1-3]]], #2
 // CHECK-NEXT: EXTP R12, #1
-// CHECK-NEXT: MOV R5, [R13]
-// CHECK-NEXT: CMP
+// CHECK-NEXT: CMP R14, [R[[P]]]
 // CHECK-NEXT: JMP cc_ULT
-// CHECK: MOV R4, [R13+#2]
+// CHECK: EXTP R12, #2
+// CHECK-NEXT: MOV R5, [R[[P]]]
+// CHECK-NEXT: MOV R4, [R[[P]]+#2]
 unsigned next(unsigned pag, unsigned p, unsigned x) {
   unsigned a;
   do {
@@ -125,16 +127,18 @@ unsigned next(unsigned pag, unsigned p, unsigned x) {
   return *(const unsigned _far *)_mkfp(p + 2, pag) - a;
 }
 
-// A byte compared as a byte is not extended in the loop, also where it is
-// used after the loop (the MOVBZ moves there).
+// A byte compared as a byte is not extended in the loop: it is compared in
+// memory (CMPB Rb, [Rw]) and read once after the loop, where it is used
+// (with the MOVBZ).
 // CHECK-LABEL: _bsearch8?F
 // CHECK: ?LBB{{[0-9_]+}}:
-// CHECK: SUB R[[P:[0-9]+]], #1
+// CHECK: SUB R[[P:[1-3]]], #1
 // CHECK-NEXT: EXTP R12, #1
-// CHECK-NEXT: MOVB RL[[A:[0-9]]], [R[[P]]]
-// CHECK-NEXT: CMPB RL{{[0-9]}}, RL[[A]]
+// CHECK-NEXT: CMPB RL{{[0-9]}}, [R[[P]]]
 // CHECK-NEXT: JMP cc_ULT
-// CHECK: MOVBZ R{{[0-9]+}}, RL[[A]]
+// CHECK: EXTP R12, #1
+// CHECK-NEXT: MOVB RL[[A:[0-9]]], [R[[P]]]
+// CHECK-NEXT: MOVBZ R{{[0-9]+}}, RL[[A]]
 // CHECK: ENDP
 unsigned bsearch8(unsigned pag, unsigned p, unsigned x, unsigned y) {
   unsigned a;

@@ -27,8 +27,7 @@ define i16 @umin(i16 %a, i16 %b) {
 ; CHECK:       CMP R13, #0
 ; CHECK-NEXT:  JMP cc_EQ, ?LBB2_4
 ; CHECK:       ?LBB2_2:
-; CHECK:       MOV R5, [R12+]
-; CHECK-NEXT:  ADD R4, R5
+; CHECK:       ADD R4, [R[[P:[1-3]]]+]
 ; CHECK-NEXT:  SUB R13, #1
 ; CHECK-NEXT:  JMP cc_NE, ?LBB2_2
 define i16 @loop(ptr %p, i16 %n) {
