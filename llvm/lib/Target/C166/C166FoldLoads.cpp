@@ -513,7 +513,18 @@ bool C166FoldLoads::byteCompares(MachineFunction &MF) {
     for (const MachineOperand &MO : {PA, PB})
       if (MO.isReg())
         MRI->clearKillFlags(MO.getReg());
+    // The extensions the word compare read, now unused (their flag result
+    // keeps Dead Machine Instruction Elimination from removing them).
+    SmallVector<Register, 2> Old;
+    for (const MachineOperand &MO : {A, Bo})
+      if (MO.isReg())
+        Old.push_back(MO.getReg());
     T->eraseFromParent();
+    for (Register R : Old) {
+      MachineInstr *D = R.isVirtual() ? MRI->getVRegDef(R) : nullptr;
+      if (D && D->getOpcode() == C166::MOVBZ && MRI->use_nodbg_empty(R))
+        D->eraseFromParent();
+    }
     Changed = true;
   }
   return Changed;

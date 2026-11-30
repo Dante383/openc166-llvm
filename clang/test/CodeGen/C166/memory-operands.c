@@ -113,3 +113,18 @@ void fill(unsigned *p, unsigned n) {
     p += 3;
   } while (--n != 2);
 }
+
+// Equality after the search: the byte is not read again for a compare
+// that has become a CMPB (its zero-extension goes with the word compare).
+// CHECK-LABEL: _eq8?F
+// CHECK-NOT:  MOVB{{[[:space:]]}}
+// CHECK:      ENDP
+unsigned eq8(unsigned pag, unsigned p, unsigned x) {
+  unsigned a;
+  x &= 0xFF;
+  do {
+    p -= 1;
+    a = *(const unsigned char _far *)_mkfp(p, pag);
+  } while (x < a);
+  return x == a ? 0 : p;
+}
