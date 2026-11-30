@@ -81,6 +81,12 @@ static bool quotientFits(Value *Q, bool Signed, Instruction *CxtI,
   ConstantRange Want =
       Signed ? ConstantRange(APInt(32, -32768, true), APInt(32, 32768))
              : ConstantRange(APInt(32, 0), APInt(32, 65536));
+  // Known without the assumption (which InstCombine then drops): (p >> 1)
+  // / (d | 8000H) is below 10000H.
+  SimplifyQuery SQ(CxtI->getDataLayout(), &DT, &AC, CxtI);
+  if (Signed ? ComputeNumSignBits(Q, SQ.DL, &AC, CxtI, &DT) > 16
+             : computeKnownBits(Q, SQ).countMinLeadingZeros() >= 16)
+    return true;
   // Bounds from several assumptions (q >= -32768, q <= 32767) together.
   ConstantRange Got = ConstantRange::getFull(32);
   for (auto &AV : AC.assumptionsFor(Q)) {

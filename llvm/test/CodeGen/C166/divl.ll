@@ -91,6 +91,20 @@ define i16 @muldiv(i16 %a, i16 %b, i16 %d) {
   ret i16 %q16
 }
 
+; A quotient known to fit without an assumption (InstCombine drops one
+; that is): (x >> 1) / (d | 8000H).
+; CHECK-LABEL: _known:
+; CHECK: DIVLU
+; CHECK-NOT: CALL
+define i16 @known(i32 %n, i16 %d) {
+  %x = lshr i32 %n, 1
+  %dd = or i16 %d, -32768
+  %dz = zext i16 %dd to i32
+  %q = udiv i32 %x, %dz
+  %q16 = trunc i32 %q to i16
+  ret i16 %q16
+}
+
 ; Without the bound: the C runtime, which divides all 32 bits.
 ; CHECK-LABEL: _nobound:
 ; CHECK: CALL ___udivsi3

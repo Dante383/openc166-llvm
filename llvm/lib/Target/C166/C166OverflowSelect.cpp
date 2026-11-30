@@ -120,6 +120,11 @@ bool C166OverflowSelect::runOnFunction(Function &F) {
       auto *SI = dyn_cast<SelectInst>(&I);
       if (!SI || !isOverflowBit(SI->getCondition()))
         continue;
+      // A select of i1 is a logical || or && (ov || t > hi): instruction
+      // selection makes a branch on it a branch per condition, where a
+      // diamond here would make it a 0/1 value tested again.
+      if (SI->getType()->isIntegerTy(1))
+        continue;
       // The selects on the same bit that follow, as one branch.
       SmallVector<SelectInst *, 2> Selects;
       for (BasicBlock::iterator It = SI->getIterator(); It != BB->end(); ++It) {

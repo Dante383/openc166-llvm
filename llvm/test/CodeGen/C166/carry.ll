@@ -104,6 +104,28 @@ define i16 @ssatk(i16 %q) {
   ret i16 %r
 }
 
+; ov || t > hi: a branch on each, not a 0/1 value tested again.
+; CHECK-LABEL: _ovor:
+; CHECK: ADD [[T:R[0-9]+]], {{R1[34]}}
+; CHECK-NEXT: JMP cc_C, [[L:\?LBB[0-9_]+]]
+; CHECK: CMP [[T]], R15
+; CHECK-NEXT: JMP cc_UGT, [[L]]
+; CHECK-NOT: JB
+define i16 @ovor(i16 %q, i16 %a, i16 %b, i16 %hi) {
+  %o = call { i16, i1 } @llvm.uadd.with.overflow.i16(i16 %a, i16 %b)
+  %c = extractvalue { i16, i1 } %o, 1
+  %t = extractvalue { i16, i1 } %o, 0
+  %gt = icmp ugt i16 %t, %hi
+  %or = select i1 %c, i1 true, i1 %gt
+  br i1 %or, label %dec, label %out
+dec:
+  %d = add i16 %q, -1
+  br label %out
+out:
+  %r = phi i16 [ %d, %dec ], [ %q, %0 ]
+  ret i16 %r
+}
+
 declare { i16, i1 } @llvm.uadd.with.overflow.i16(i16, i16)
 declare i16 @llvm.uadd.sat.i16(i16, i16)
 declare i16 @llvm.ssub.sat.i16(i16, i16)
