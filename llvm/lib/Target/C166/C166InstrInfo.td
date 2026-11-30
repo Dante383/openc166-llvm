@@ -105,6 +105,15 @@ def SDT_C166AddCmp : SDTypeProfile<1, 4, [SDTCisVT<0, i16>, SDTCisVT<1, i16>,
                                           SDTCisVT<2, i16>, SDTCisVT<3, i16>,
                                           SDTCisVT<4, i16>]>;
 def C166addcmp : SDNode<"C166ISD::ADDCMP", SDT_C166AddCmp>;
+// A 32 / 16-bit division whose quotient fits 16 bits (DIVL/DIVLU):
+// (quotient, remainder) of (lo, hi, divisor, kind), kind bit 0 = signed.
+// MULDIVL divides the product a * b where MUL/MULU leaves it: (a, b,
+// divisor, kind), kind bit 1 = a signed multiply.
+def SDT_C166DivL : SDTypeProfile<2, 4, [SDTCisVT<0, i16>, SDTCisVT<1, i16>,
+                                        SDTCisVT<2, i16>, SDTCisVT<3, i16>,
+                                        SDTCisVT<4, i16>, SDTCisVT<5, i16>]>;
+def C166divl : SDNode<"C166ISD::DIVL", SDT_C166DivL>;
+def C166muldivl : SDNode<"C166ISD::MULDIVL", SDT_C166DivL>;
 // Signed add/subtract with overflow: (result, overflow as 0 or 1).
 def SDT_C166ArithO : SDTypeProfile<2, 2, [SDTCisVT<0, i16>, SDTCisVT<1, i16>,
                                           SDTCisVT<2, i16>, SDTCisVT<3, i16>]>;
@@ -669,6 +678,10 @@ def MULrr   : C166Inst<2, (outs), (ins GPR:$a, GPR:$b), "MUL\t$a, $b", []>;
 def MULUrr  : C166Inst<2, (outs), (ins GPR:$a, GPR:$b), "MULU\t$a, $b", []>;
 def DIVr    : C166Inst<2, (outs), (ins GPR:$b), "DIV\t$b", []>;
 def DIVUr   : C166Inst<2, (outs), (ins GPR:$b), "DIVU\t$b", []>;
+def DIVLr   : C166Inst<2, (outs), (ins GPR:$b), "DIVL\t$b", []>;
+def DIVLUr  : C166Inst<2, (outs), (ins GPR:$b), "DIVLU\t$b", []>;
+def MOVZtoMDL  : C166Inst<4, (outs), (ins), "MOV\tMDL, ZEROS", []>;
+def MOVtoMDH   : C166Inst<4, (outs), (ins GPR:$a), "MOV\tMDH, $a", []>;
 def MOVtoMDL   : C166Inst<4, (outs), (ins GPR:$a), "MOV\tMDL, $a", []>;
 let Uses = [MDL] in
 def MOVfromMDL : C166Inst<4, (outs GPR:$rd), (ins), "MOV\t$rd, MDL", []>;
@@ -711,7 +724,30 @@ def SREM16  : C166Pseudo<(outs GPR:$rd), (ins GPR:$a, GPR:$b), "",
                          [(set GPR:$rd, (srem GPR:$a, GPR:$b))]>;
 def UREM16  : C166Pseudo<(outs GPR:$rd), (ins GPR:$a, GPR:$b), "",
                          [(set GPR:$rd, (urem GPR:$a, GPR:$b))]>;
+// Quotient and remainder of one DIV/DIVU: MOV q, MDL; MOV r, MDH.
+def SDIVREM16 : C166Pseudo<(outs GPR:$q, GPR:$r), (ins GPR:$a, GPR:$b), "",
+                           [(set GPR:$q, GPR:$r, (sdivrem GPR:$a, GPR:$b))]>;
+def UDIVREM16 : C166Pseudo<(outs GPR:$q, GPR:$r), (ins GPR:$a, GPR:$b), "",
+                           [(set GPR:$q, GPR:$r, (udivrem GPR:$a, GPR:$b))]>;
+// MOV MDL, lo (ZEROS for 0); MOV MDH, hi; DIVL(U) d; MOV q, MDL; MOV r, MDH,
+// the last two left out for a result nothing reads.
+def DIVL32 : C166Pseudo<(outs GPR:$q, GPR:$r),
+                        (ins GPR:$lo, GPR:$hi, GPR:$d, i16imm:$k), "",
+                        [(set GPR:$q, GPR:$r,
+                              (C166divl GPR:$lo, GPR:$hi, GPR:$d, timm:$k))]>;
+def DIVL32z : C166Pseudo<(outs GPR:$q, GPR:$r),
+                         (ins GPR:$hi, GPR:$d, i16imm:$k), "", []>;
+// MUL(U) a, b; DIVL(U) d: the product divided in MDH:MDL.
+def MULDIVL : C166Pseudo<(outs GPR:$q, GPR:$r),
+                         (ins GPR:$a, GPR:$b, GPR:$d, i16imm:$k), "",
+                         [(set GPR:$q, GPR:$r,
+                               (C166muldivl GPR:$a, GPR:$b, GPR:$d,
+                                            timm:$k))]>;
 }
+
+// A dividend whose low word is 0 (x << 16): MOV MDL, ZEROS.
+def : Pat<(C166divl 0, GPR:$hi, GPR:$d, timm:$k),
+          (DIVL32z GPR:$hi, GPR:$d, timm:$k)>;
 
 //===----------------------------------------------------------------------===//
 // Control flow

@@ -24,6 +24,7 @@ FunctionPass *createC166OverflowSelect();
 FunctionPass *createC166FlagBranches();
 FunctionPass *createC166FoldLoads();
 FunctionPass *createC166WideShifts();
+FunctionPass *createC166DivL();
 void initializeC166AsmPrinterPass(PassRegistry &);
 void initializeC166DAGToDAGISelLegacyPass(PassRegistry &);
 

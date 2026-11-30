@@ -75,23 +75,41 @@ _mulu32(unsigned int __x, unsigned int __y) {
   return (unsigned long)__x * __y;
 }
 
-#define __C166_DIVL(__insn, __res, __x, __y)                                   \
-  ({                                                                           \
-    unsigned int __r;                                                          \
-    __asm__("MOV MDL, %S1\n\tMOV MDH, %S2\n\t" __insn " %3\n\tMOV %0, " __res   \
-            : "=r"(__r)                                                        \
-            : "ri"((unsigned int)(__x)),                                       \
-              "ri"((unsigned int)((unsigned long)(__x) >> 16)), "r"(__y));     \
-    __r;                                                                       \
-  })
-#define _div32(x, y) ((int)__C166_DIVL("DIVL", "MDL", (long)(x), (int)(y)))
-#define _divu32(x, y)                                                          \
-  ((unsigned int)__C166_DIVL("DIVLU", "MDL", (unsigned long)(x),               \
-                             (unsigned int)(y)))
-#define _mod32(x, y) ((int)__C166_DIVL("DIVL", "MDH", (long)(x), (int)(y)))
-#define _modu32(x, y)                                                          \
-  ((unsigned int)__C166_DIVL("DIVLU", "MDH", (unsigned long)(x),               \
-                             (unsigned int)(y)))
+/* DIVL/DIVLU: quotient or remainder of a 32-bit x by a 16-bit y, where the
+   quotient fits 16 bits (otherwise the result is undefined, as TASKING's).
+   Written as plain division with that assumed, which the back end makes
+   one DIVL/DIVLU: _divu32(x, y) and _modu32(x, y) together divide once,
+   and a product (unsigned long)a * b is divided where MULU leaves it. */
+static __inline__ __attribute__((__always_inline__)) unsigned int
+_divu32(unsigned long __x, unsigned int __y) {
+  unsigned long __q = __x / __y;
+  __builtin_assume(__q <= 0xFFFFUL);
+  return (unsigned int)__q;
+}
+
+/* The remainder as x - q * y in 16 bits: the quotient is used, so its bound
+   is kept (an assumption about a value nothing else uses is dropped), and
+   the back end takes it from MDH. */
+static __inline__ __attribute__((__always_inline__)) unsigned int
+_modu32(unsigned long __x, unsigned int __y) {
+  unsigned long __q = __x / __y;
+  __builtin_assume(__q <= 0xFFFFUL);
+  return (unsigned int)__x - (unsigned int)__q * __y;
+}
+
+static __inline__ __attribute__((__always_inline__)) int
+_div32(long __x, int __y) {
+  long __q = __x / __y;
+  __builtin_assume(__q >= -32768L && __q <= 32767L);
+  return (int)__q;
+}
+
+static __inline__ __attribute__((__always_inline__)) int
+_mod32(long __x, int __y) {
+  long __q = __x / __y;
+  __builtin_assume(__q >= -32768L && __q <= 32767L);
+  return (int)((unsigned int)__x - (unsigned int)__q * (unsigned int)__y);
+}
 
 /* Bits of a bit-addressable word, with the bit instructions (atomic). */
 /* A plain C bit test, so that a branch on it becomes JB/JNB on the bit in

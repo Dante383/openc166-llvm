@@ -386,6 +386,8 @@ public:
     // there without the C runtime. Before CodeGenPrepare, which drops the
     // assumptions that bound a count.
     addPass(createC166WideShifts());
+    // _divu32 and friends as DIVLU/DIVL, while their assumptions are there.
+    addPass(createC166DivL());
     TargetPassConfig::addIRPasses();
   }
 

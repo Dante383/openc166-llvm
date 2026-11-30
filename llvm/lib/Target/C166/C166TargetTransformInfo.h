@@ -38,6 +38,13 @@ public:
   /// worse: with 16 registers and no scaled addressing, a second induction
   /// variable for a value used after the loop costs an add per step.
   bool shouldDropLSRSolutionIfLessProfitable() const override { return true; }
+
+  /// DIVU/DIV leave quotient and remainder in MDL and MDH, and DIVLU/DIVL
+  /// (C166DivL: _divu32, _modu32) a 32-bit dividend's: a / and % of the
+  /// same operands are one division, not a division and x - q * y.
+  bool hasDivRemOp(Type *DataType, bool IsSigned) const override {
+    return DataType->isIntegerTy(16) || DataType->isIntegerTy(32);
+  }
 };
 
 } // namespace llvm

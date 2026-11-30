@@ -14,6 +14,7 @@ add_public_tablegen_target(C166CommonTableGen)
 
 add_llvm_target(C166CodeGen
   C166AsmPrinter.cpp
+  C166DivL.cpp
   C166FrameLowering.cpp
   C166InstrInfo.cpp
   C166ISelDAGToDAG.cpp

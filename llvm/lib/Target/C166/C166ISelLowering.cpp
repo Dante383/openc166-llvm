@@ -192,8 +192,8 @@ C166TargetLowering::C166TargetLowering(const TargetMachine &TM,
   // 16x16->32 multiply is one MUL/MULU).
   setOperationAction(ISD::SMUL_LOHI, MVT::i16, Legal);
   setOperationAction(ISD::UMUL_LOHI, MVT::i16, Legal);
-  setOperationAction(ISD::SDIVREM, MVT::i16, Expand);
-  setOperationAction(ISD::UDIVREM, MVT::i16, Expand);
+  setOperationAction(ISD::SDIVREM, MVT::i16, Legal);
+  setOperationAction(ISD::UDIVREM, MVT::i16, Legal);
 
   for (unsigned Op : {ISD::CTPOP, ISD::CTLZ, ISD::CTTZ, ISD::BSWAP,
                       ISD::SHL_PARTS, ISD::SRA_PARTS, ISD::SRL_PARTS})
@@ -219,6 +219,8 @@ C166TargetLowering::C166TargetLowering(const TargetMachine &TM,
   setOperationAction(ISD::ADD, MVT::i32, Custom);
   // y +/- the high word of a product rounded (ADDRND, SUBRND).
   setTargetDAGCombine({ISD::ADD, ISD::SUB});
+  // / and % of the same operands: one DIV/DIVU (SDIVREM16, UDIVREM16).
+  setTargetDAGCombine({ISD::UDIV, ISD::UREM, ISD::SDIV, ISD::SREM});
   setOperationAction(ISD::SUB, MVT::i32, Custom);
 
   setOperationAction(ISD::VASTART, MVT::Other, Custom);
@@ -732,6 +734,20 @@ SDValue C166TargetLowering::LowerCall(TargetLowering::CallLoweringInfo &CLI,
   SDValue Callee = CLI.Callee;
   MachineFunction &MF = DAG.getMachineFunction();
   CLI.IsTailCall = false;
+
+  // __c166_divlu_q (_r, __c166_divl_q/_r) from C166DivL: one DIVL node,
+  // (lo, hi) of the dividend and the divisor, no call.
+  if (const Function *Fn = CLI.CB ? CLI.CB->getCalledFunction() : nullptr;
+      Fn && Fn->getName().starts_with("__c166_divl") && OutVals.size() == 3) {
+    StringRef Name = Fn->getName();
+    bool Signed = !Name.starts_with("__c166_divlu");
+    SDValue Div = DAG.getNode(
+        C166ISD::DIVL, DL, DAG.getVTList(MVT::i16, MVT::i16), OutVals[0],
+        OutVals[1], OutVals[2],
+        DAG.getTargetConstant(Signed ? 1 : 0, DL, MVT::i16));
+    InVals.push_back(Div.getValue(Name.ends_with("_r") ? 1 : 0));
+    return Chain;
+  }
 
   SmallVector<CCValAssign, 16> ArgLocs;
   CCState CCInfo(CLI.CallConv, CLI.IsVarArg, MF, ArgLocs, *DAG.getContext());
@@ -1279,6 +1295,47 @@ SDValue C166TargetLowering::PerformDAGCombine(SDNode *N,
                                               DAGCombinerInfo &DCI) const {
   SelectionDAG &DAG = DCI.DAG;
   unsigned Opc = N->getOpcode();
+  // x / y and x % y both there: one DIVREM node, whose quotient and
+  // remainder DIV/DIVU leave in MDL and MDH. (The generic combine leaves
+  // them apart, as each is legal on its own.)
+  if ((Opc == ISD::UDIV || Opc == ISD::UREM || Opc == ISD::SDIV ||
+       Opc == ISD::SREM) &&
+      N->getValueType(0) == MVT::i16) {
+    bool Signed = Opc == ISD::SDIV || Opc == ISD::SREM;
+    bool IsDiv = Opc == ISD::UDIV || Opc == ISD::SDIV;
+    unsigned Other = Signed ? (IsDiv ? ISD::SREM : ISD::SDIV)
+                            : (IsDiv ? ISD::UREM : ISD::UDIV);
+    SDValue A = N->getOperand(0), B = N->getOperand(1);
+    for (SDNode *U : A->users()) {
+      if (U == N || U->getOpcode() != Other || U->use_empty() ||
+          U->getOperand(0) != A || U->getOperand(1) != B)
+        continue;
+      SDLoc DL(N);
+      SDValue DR = DAG.getNode(Signed ? ISD::SDIVREM : ISD::UDIVREM, DL,
+                               DAG.getVTList(MVT::i16, MVT::i16), A, B);
+      DCI.CombineTo(U, DR.getValue(IsDiv ? 1 : 0));
+      return DR.getValue(IsDiv ? 0 : 1);
+    }
+    return SDValue();
+  }
+  // A product divided: MUL/MULU leaves it in MDH:MDL, where DIVL/DIVLU
+  // takes it (MULDIVL), when nothing else uses it.
+  if (Opc == C166ISD::DIVL) {
+    SDValue Lo = N->getOperand(0), Hi = N->getOperand(1);
+    if (Lo.getNode() == Hi.getNode() && Lo.getResNo() == 0 &&
+        Hi.getResNo() == 1 &&
+        (Lo.getOpcode() == ISD::UMUL_LOHI ||
+         Lo.getOpcode() == ISD::SMUL_LOHI) &&
+        Lo.hasOneUse() && Hi.hasOneUse()) {
+      SDLoc DL(N);
+      unsigned K = N->getConstantOperandVal(3) |
+                   (Lo.getOpcode() == ISD::SMUL_LOHI ? 2 : 0);
+      return DAG.getNode(C166ISD::MULDIVL, DL, N->getVTList(),
+                         Lo.getOperand(0), Lo.getOperand(1), N->getOperand(2),
+                         DAG.getTargetConstant(K, DL, MVT::i16));
+    }
+    return SDValue();
+  }
   // y +/- the high word of hi:lo + 8000H, where nothing uses its low word:
   // that is hi plus bit 15 of lo, which ADD lo, lo puts into the carry for
   // ADDC (SUBC) y, hi.

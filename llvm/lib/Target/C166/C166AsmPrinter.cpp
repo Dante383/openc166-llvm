@@ -1120,6 +1120,38 @@ bool C166AsmPrinter::expandPseudo(const MachineInstr *MI) {
          {Op(0)});
     return true;
   }
+  case C166::SDIVREM16:
+  case C166::UDIVREM16:
+    emit(C166::MOVtoMDL, {Op(2)});
+    emit(MI->getOpcode() == C166::SDIVREM16 ? C166::DIVr : C166::DIVUr,
+         {Op(3)});
+    if (!MI->getOperand(0).isDead())
+      emit(C166::MOVfromMDL, {Op(0)});
+    if (!MI->getOperand(1).isDead())
+      emit(C166::MOVfromMDH, {Op(1)});
+    return true;
+  case C166::DIVL32:
+  case C166::DIVL32z:
+  case C166::MULDIVL: {
+    unsigned Opc = MI->getOpcode();
+    unsigned NIn = Opc == C166::DIVL32z ? 2 : 3;
+    unsigned K = MI->getOperand(2 + NIn).getImm();
+    if (Opc == C166::MULDIVL) {
+      emit(K & 2 ? C166::MULrr : C166::MULUrr, {Op(2), Op(3)});
+    } else {
+      if (Opc == C166::DIVL32z)
+        emit(C166::MOVZtoMDL, {});
+      else
+        emit(C166::MOVtoMDL, {Op(2)});
+      emit(C166::MOVtoMDH, {Op(NIn)});
+    }
+    emit(K & 1 ? C166::DIVLr : C166::DIVLUr, {Op(1 + NIn)});
+    if (!MI->getOperand(0).isDead())
+      emit(C166::MOVfromMDL, {Op(0)});
+    if (!MI->getOperand(1).isDead())
+      emit(C166::MOVfromMDH, {Op(1)});
+    return true;
+  }
   case C166::SDIV16:
   case C166::UDIV16:
   case C166::SREM16:
