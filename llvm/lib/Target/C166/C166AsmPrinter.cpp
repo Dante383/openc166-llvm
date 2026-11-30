@@ -408,8 +408,32 @@ C166AsmPrinter::carryAlreadySet(const MachineInstr *MI) const {
   if (!Prev)
     return std::nullopt;
   // ADD d, s: the sum is below an addend exactly when the ADD carried.
-  if (Prev->getOpcode() == C166::ADDrr) {
-    Register D = Prev->getOperand(0).getReg(), S = Prev->getOperand(2).getReg();
+  // The other addend is what d held before: MOV d, a; ADD d, #n (or s).
+  if (Prev->getOpcode() == C166::ADDrr || Prev->getOpcode() == C166::ADDri) {
+    Register D = Prev->getOperand(0).getReg();
+    Register S = Prev->getOperand(2).isReg() ? Prev->getOperand(2).getReg()
+                                             : Register();
+    if (const MachineInstr *Copy = prevReal(Prev);
+        Copy && Copy->getOpcode() == C166::MOVrr &&
+        Copy->getOperand(0).getReg() == D) {
+      Register Orig = Copy->getOperand(1).getReg();
+      if (Orig != D && Orig != S) {
+        if (A == D && B == Orig) {
+          if (CC == C166CC::ULT)
+            return C166CC::C;
+          if (CC == C166CC::UGE)
+            return C166CC::NC;
+        }
+        if (A == Orig && B == D) {
+          if (CC == C166CC::UGT)
+            return C166CC::C;
+          if (CC == C166CC::ULE)
+            return C166CC::NC;
+        }
+      }
+    }
+    if (!S)
+      return std::nullopt;
     if (A == D && B == S) {
       if (CC == C166CC::ULT)
         return C166CC::C;
@@ -955,6 +979,20 @@ bool C166AsmPrinter::expandPseudo(const MachineInstr *MI) {
     emit(K & 1 ? C166::SUBCfromMDH : C166::ADDCfromMDH, {Op(0)});
     return true;
   }
+  case C166::ADDCMPrr:
+  case C166::ADDCMPri: {
+    unsigned K = MI->getOperand(4).getImm();
+    if (MI->getOpcode() == C166::ADDCMPrr)
+      emit(C166::CMPrr, {Op(2), Op(3)});
+    else
+      emit(C166::CMPri,
+           {Op(2), MCOperand::createImm(MI->getOperand(3).getImm() & 0xFFFF)});
+    // y + C, y + 1 - C, y - C, y - 1 + C.
+    static const unsigned Opcs[4] = {C166::ADDCri, C166::SUBCri, C166::SUBCri,
+                                     C166::ADDCri};
+    emit(Opcs[K & 3], {Op(0), MCOperand::createImm(K & 1 ? 0xFFFF : 0)});
+    return true;
+  }
   case C166::ADDRND:
   case C166::SUBRND:
     emit(C166::ADDrr, {Op(1), Op(1), Op(1)});
@@ -972,12 +1010,23 @@ bool C166AsmPrinter::expandPseudo(const MachineInstr *MI) {
   case C166::UADDSAT:
   case C166::USUBSAT:
   case C166::SADDSAT:
-  case C166::SSUBSAT: {
+  case C166::SSUBSAT:
+  case C166::UADDSATri:
+  case C166::USUBSATri:
+  case C166::SADDSATri:
+  case C166::SSUBSATri: {
     unsigned Opc = MI->getOpcode();
-    bool Add = Opc == C166::UADDSAT || Opc == C166::SADDSAT;
-    bool Signed = Opc == C166::SADDSAT || Opc == C166::SSUBSAT;
+    bool Add = Opc == C166::UADDSAT || Opc == C166::SADDSAT ||
+               Opc == C166::UADDSATri || Opc == C166::SADDSATri;
+    bool Signed = Opc == C166::SADDSAT || Opc == C166::SSUBSAT ||
+                  Opc == C166::SADDSATri || Opc == C166::SSUBSATri;
     MCSymbol *Done = OutContext.createTempSymbol();
-    emit(Add ? C166::ADDrr : C166::SUBrr, {Op(0), Op(0), Op(2)});
+    if (MI->getOperand(2).isImm())
+      emit(Add ? C166::ADDri : C166::SUBri,
+           {Op(0), Op(0),
+            MCOperand::createImm(MI->getOperand(2).getImm() & 0xFFFF)});
+    else
+      emit(Add ? C166::ADDrr : C166::SUBrr, {Op(0), Op(0), Op(2)});
     emit(C166::JMPcc,
          {MCOperand::createImm(Signed ? C166CC::NV : C166CC::NC),
           MCOperand::createExpr(MCSymbolRefExpr::create(Done, OutContext))});

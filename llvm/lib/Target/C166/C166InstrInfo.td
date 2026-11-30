@@ -97,6 +97,14 @@ def SDT_C166MulRnd : SDTypeProfile<1, 4, [SDTCisVT<0, i16>, SDTCisVT<1, i16>,
                                           SDTCisVT<2, i16>, SDTCisVT<3, i16>,
                                           SDTCisVT<4, i16>]>;
 def C166mulrnd : SDNode<"C166ISD::MULRND", SDT_C166MulRnd>;
+// y +/- an unsigned compare (as 0 or 1): CMP a, b leaves a < b in C, which
+// ADDC/SUBC y, #0 adds or subtracts; the opposite (a >= b, 1 - C) is
+// SUBC y, #0FFFFH (y + 1 - C) or ADDC y, #0FFFFH (y - 1 + C). (y, a, b,
+// kind): kind bit 0 = the opposite, bit 1 = subtract.
+def SDT_C166AddCmp : SDTypeProfile<1, 4, [SDTCisVT<0, i16>, SDTCisVT<1, i16>,
+                                          SDTCisVT<2, i16>, SDTCisVT<3, i16>,
+                                          SDTCisVT<4, i16>]>;
+def C166addcmp : SDNode<"C166ISD::ADDCMP", SDT_C166AddCmp>;
 // Signed add/subtract with overflow: (result, overflow as 0 or 1).
 def SDT_C166ArithO : SDTypeProfile<2, 2, [SDTCisVT<0, i16>, SDTCisVT<1, i16>,
                                           SDTCisVT<2, i16>, SDTCisVT<3, i16>]>;
@@ -449,6 +457,17 @@ def SUBRND : C166Pseudo<(outs GPR:$d, GPR:$lod),
                         [(set GPR:$d, GPR:$lod,
                               (C166subrnd GPR:$y, GPR:$lo, GPR:$hi))]>;
 }
+// y +/- an unsigned compare (ADDCMP, see C166addcmp).
+let Constraints = "$y = $d", Defs = [PSW] in {
+def ADDCMPrr : C166Pseudo<(outs GPR:$d),
+                          (ins GPR:$y, GPR:$a, GPR:$b, i16imm:$k), "",
+                          [(set GPR:$d, (C166addcmp GPR:$y, GPR:$a, GPR:$b,
+                                                    timm:$k))]>;
+def ADDCMPri : C166Pseudo<(outs GPR:$d),
+                          (ins GPR:$y, GPR:$a, imm16:$b, i16imm:$k), "",
+                          [(set GPR:$d, (C166addcmp GPR:$y, GPR:$a, imm:$b,
+                                                    timm:$k))]>;
+}
 // With a constant: ADD lo, #n; ADDC hi, #m (only ADD hi, #m when n is 0),
 // as for pointer + offset with 32-bit pointers.
 def ADD32ri : C166Pseudo<(outs GPR:$lo, GPR:$hi),
@@ -490,6 +509,15 @@ def SADDSAT : C166Pseudo<(outs GPR:$rd), (ins GPR:$a, GPR:$b), "",
                          [(set GPR:$rd, (saddsat GPR:$a, GPR:$b))]>;
 def SSUBSAT : C166Pseudo<(outs GPR:$rd), (ins GPR:$a, GPR:$b), "",
                          [(set GPR:$rd, (ssubsat GPR:$a, GPR:$b))]>;
+// With a constant: ADD rd, #n (no register for it).
+def UADDSATri : C166Pseudo<(outs GPR:$rd), (ins GPR:$a, imm16:$b), "",
+                           [(set GPR:$rd, (uaddsat GPR:$a, imm:$b))]>;
+def USUBSATri : C166Pseudo<(outs GPR:$rd), (ins GPR:$a, imm16:$b), "",
+                           [(set GPR:$rd, (usubsat GPR:$a, imm:$b))]>;
+def SADDSATri : C166Pseudo<(outs GPR:$rd), (ins GPR:$a, imm16:$b), "",
+                           [(set GPR:$rd, (saddsat GPR:$a, imm:$b))]>;
+def SSUBSATri : C166Pseudo<(outs GPR:$rd), (ins GPR:$a, imm16:$b), "",
+                           [(set GPR:$rd, (ssubsat GPR:$a, imm:$b))]>;
 // Signed add/subtract with the overflow as 0 or 1:
 //   ADD rd, b; MOV ov, #0; BMOV ov.0, V
 // (MOV leaves V alone). A branch on ov right after becomes JMP cc_V.

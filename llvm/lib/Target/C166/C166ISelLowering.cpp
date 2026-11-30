@@ -1216,6 +1216,65 @@ std::pair<SDValue, SDValue> C166::nearToFar(SDValue P, SelectionDAG &DAG,
 /// does it (segment P >> 2, offset P << 14 | O & 3FFFH), is read with
 /// EXTP P instead: EXTP takes the page from P and the page offset from the
 /// low 14 bits of O.
+/// y + (a <u b) and the like, with the compare as 0 or 1 (zero-extended,
+/// or sign-extended as 0 or -1): CMP a, b leaves a < b in C, and ADDC or
+/// SUBC adds it to y (ADDCMP), where a branch over ADD #1 or a 0/1 value
+/// would take more.
+static SDValue combineAddCompare(SDNode *N, SelectionDAG &DAG) {
+  bool Sub = N->getOpcode() == ISD::SUB;
+  for (unsigned I = Sub ? 1 : 0; I != 2; ++I) {
+    SDValue X = N->getOperand(I), Y = N->getOperand(1 - I);
+    if ((X.getOpcode() != ISD::ZERO_EXTEND &&
+         X.getOpcode() != ISD::SIGN_EXTEND) ||
+        !X.hasOneUse())
+      continue;
+    SDValue C = X.getOperand(0);
+    if (C.getOpcode() != ISD::SETCC || C.getValueType() != MVT::i1 ||
+        !C.hasOneUse() || C.getOperand(0).getValueType() != MVT::i16)
+      continue;
+    SDValue A = C.getOperand(0), B = C.getOperand(1);
+    ISD::CondCode CC = cast<CondCodeSDNode>(C.getOperand(2))->get();
+    if (isa<ConstantSDNode>(A)) {
+      if (isa<ConstantSDNode>(B))
+        continue;
+      std::swap(A, B);
+      CC = ISD::getSetCCSwappedOperands(CC);
+    }
+    SDLoc DL(N);
+    // The compare as Inv ^ (A <u B).
+    bool Inv;
+    switch (CC) {
+    case ISD::SETULT:
+      Inv = false;
+      break;
+    case ISD::SETUGE:
+      Inv = true;
+      break;
+    case ISD::SETUGT:
+    case ISD::SETULE:
+      Inv = CC == ISD::SETUGT;
+      if (auto *K = dyn_cast<ConstantSDNode>(B)) {
+        // a > k: !(a < k + 1); a <= k: a < k + 1.
+        if (K->getZExtValue() == 0xFFFF)
+          continue;
+        B = DAG.getConstant(K->getZExtValue() + 1, DL, MVT::i16);
+      } else {
+        std::swap(A, B);
+        Inv = !Inv;
+      }
+      break;
+    default:
+      continue;
+    }
+    // A sign-extended compare (0 or -1) the other way round.
+    bool Minus = Sub != (X.getOpcode() == ISD::SIGN_EXTEND);
+    return DAG.getNode(
+        C166ISD::ADDCMP, DL, MVT::i16, Y, A, B,
+        DAG.getTargetConstant((Inv ? 1 : 0) | (Minus ? 2 : 0), DL, MVT::i16));
+  }
+  return SDValue();
+}
+
 SDValue C166TargetLowering::PerformDAGCombine(SDNode *N,
                                               DAGCombinerInfo &DCI) const {
   SelectionDAG &DAG = DCI.DAG;
@@ -1249,6 +1308,8 @@ SDValue C166TargetLowering::PerformDAGCombine(SDNode *N,
     return DCI.CombineTo(N, DAG.getUNDEF(MVT::i16), R);
   }
   if ((Opc == ISD::ADD || Opc == ISD::SUB) && N->getValueType(0) == MVT::i16) {
+    if (SDValue R = combineAddCompare(N, DAG))
+      return R;
     for (unsigned I = 0; I != 2; ++I) {
       if (Opc == ISD::SUB && I == 0)
         continue;
