@@ -125,6 +125,9 @@ bool C166EdgeMoves::runOnMachineFunction(MachineFunction &MF) {
       if (OnlyJumps)
         From = B->begin();
     }
+    // Only a CMP is saved when the flags come from an operation here: not
+    // worth a JMP to a block of its own.
+    bool CmpOnly = From == B->end();
     if (From == B->end() && BrI->getOpcode() == C166::BRCCri &&
         BrI->getOperand(1).isImm() && BrI->getOperand(1).getImm() == 0) {
       Register R = BrI->getOperand(0).getReg();
@@ -145,6 +148,9 @@ bool C166EdgeMoves::runOnMachineFunction(MachineFunction &MF) {
           case C166::ORrr: case C166::ORri: case C166::XORrr:
           case C166::XORri: case C166::NEG: case C166::CPL:
           case C166::SHLri: case C166::SHRri: case C166::ASHRri:
+          // Moves and loads set Z and N from the value too.
+          case C166::MOVrm: case C166::MOVra: case C166::MOVBZ:
+          case C166::MOVBS: case C166::MOVBZra: case C166::MOVBSra:
             From = I;
             break;
           default:
@@ -215,6 +221,11 @@ bool C166EdgeMoves::runOnMachineFunction(MachineFunction &MF) {
       }
       // A block of its own on the edge, laid out after B: B jumps to F on
       // the opposite condition and falls into it.
+      auto FirstT = TBB->getFirstNonDebugInstr();
+      bool LoneReturn = FirstT != TBB->end() && FirstT->isReturn() &&
+                        std::next(FirstT) == TBB->end();
+      if (CmpOnly && !LoneReturn)
+        continue;
       if (TII->reverseBranchCondition(Cond))
         continue;
       MachineBasicBlock *N = NewBlockFor(TBB);
@@ -242,7 +253,7 @@ bool C166EdgeMoves::runOnMachineFunction(MachineFunction &MF) {
     }
     if (FBB)
       continue;
-    MachineBasicBlock *N = NewBlockFor(F);
+    MachineBasicBlock *N = NewBlockFor(F);   // no jump: B falls into it
     N->addSuccessor(F);
     MoveInto(*N, N->end());
     Changed = true;
