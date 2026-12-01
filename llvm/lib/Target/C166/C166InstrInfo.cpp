@@ -471,8 +471,11 @@ MachineInstr *C166InstrInfo::optimizeLoadInstr(MachineInstr &MI,
     return nullptr;
   }
 
+  // Nothing between that may write memory, or a volatile read (the read
+  // moves past the loads between).
   for (auto I = std::next(DefMI->getIterator()); &*I != &MI; ++I)
-    if (I->mayLoadOrStore() || I->isCall() || I->hasUnmodeledSideEffects())
+    if (I->mayStore() || I->isCall() || I->hasUnmodeledSideEffects() ||
+        (I->mayLoad() && I->hasOrderedMemoryRef()))
       return nullptr;
 
   unsigned NewOpc = Opc == C166::JBr       ? C166::JBa
