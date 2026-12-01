@@ -607,10 +607,10 @@ SDValue C166TargetLowering::lowerBR_CC(SDValue Op, SelectionDAG &DAG) const {
 /// x >= 0 ? x : 0, min(x, 7FFFH) unsigned x >= 0 ? x : 7FFFH.
 static void signTest(SDValue &L, SDValue &R, SDValue T, SDValue F,
                      ISD::CondCode &CC, SelectionDAG &DAG) {
-  auto *K = dyn_cast<ConstantSDNode>(R);
-  if (!K || L.getValueType() != MVT::i16)
+  if (L.getValueType() != MVT::i16)
     return;
-  uint64_t C = K->getZExtValue() & 0xFFFF;
+  auto *K = dyn_cast<ConstantSDNode>(R);
+  uint64_t C = K ? K->getZExtValue() & 0xFFFF : 0x10000;   // none
   // true: x < 0; false: x >= 0.
   auto Sign = [](ISD::CondCode CC, uint64_t C) -> std::optional<bool> {
     switch (CC) {
@@ -642,8 +642,21 @@ static void signTest(SDValue &L, SDValue &R, SDValue T, SDValue F,
     }
     Neg = Sign(Flip, C);
   }
-  if (!Neg)
+  if (!Neg) {
+    // A min or max otherwise: non-strict, as a select written x >= m ? x
+    // : m (an argmax beside the max) compares, so that the two share one
+    // compare and branch (EmitInstrWithCustomInserter).
+    if ((T == L && F == R) || (T == R && F == L)) {
+      switch (CC) {
+      case ISD::SETLT: CC = ISD::SETLE; break;
+      case ISD::SETGT: CC = ISD::SETGE; break;
+      case ISD::SETULT: CC = ISD::SETULE; break;
+      case ISD::SETUGT: CC = ISD::SETUGE; break;
+      default: break;
+      }
+    }
     return;
+  }
   R = DAG.getConstant(0, SDLoc(R), MVT::i16);
   CC = *Neg ? ISD::SETLT : ISD::SETGE;
 }
@@ -1854,6 +1867,19 @@ C166TargetLowering::EmitInstrWithCustomInserter(MachineInstr &MI,
             return true;
     return false;
   };
+  // A select on the opposite condition (the same compare) joins with its
+  // values the other way round.
+  SmallPtrSet<MachineInstr *, 4> Swapped;
+  bool HasCC = Opc != C166::SELECTjb && Opc != C166::SELECTjnb;
+  auto Inverse = [&](MachineInstr &Nx) {
+    if (!HasCC)
+      return false;
+    for (unsigned I = 3; I + 1 < NOps; ++I)
+      if (!Nx.getOperand(I).isIdenticalTo(MI.getOperand(I)))
+        return false;
+    return Nx.getOperand(NOps - 1).getImm() ==
+           C166CC::reverse(MI.getOperand(NOps - 1).getImm());
+  };
   for (auto Next = std::next(MI.getIterator()); Next != MBB->end(); ++Next) {
     if (Next->getOpcode() != Opc) {
       if (Next->mayLoadOrStore() || Next->hasUnmodeledSideEffects() ||
@@ -1869,8 +1895,11 @@ C166TargetLowering::EmitInstrWithCustomInserter(MachineInstr &MI,
     bool Same = true;
     for (unsigned I = 3; I != NOps && Same; ++I)
       Same = Next->getOperand(I).isIdenticalTo(MI.getOperand(I));
-    if (!Same || UsesGroup(*Next))
+    bool Inv = !Same && Inverse(*Next);
+    if ((!Same && !Inv) || UsesGroup(*Next))
       break;
+    if (Inv)
+      Swapped.insert(&*Next);
     Group.push_back(&*Next);
     Hoist.append(Between);
     Between.clear();
@@ -1899,11 +1928,12 @@ C166TargetLowering::EmitInstrWithCustomInserter(MachineInstr &MI,
 
   auto PhiAt = SinkMBB->begin();
   for (MachineInstr *G : Group) {
+    bool Sw = Swapped.count(G);
     BuildMI(*SinkMBB, PhiAt, G->getDebugLoc(), TII.get(C166::PHI),
             G->getOperand(0).getReg())
-        .addReg(G->getOperand(1).getReg())
+        .addReg(G->getOperand(Sw ? 2 : 1).getReg())
         .addMBB(MBB)
-        .addReg(G->getOperand(2).getReg())
+        .addReg(G->getOperand(Sw ? 1 : 2).getReg())
         .addMBB(FalseMBB);
   }
   for (MachineInstr *G : Group)

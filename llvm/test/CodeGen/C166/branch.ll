@@ -6,9 +6,11 @@
 
 source_filename = "branch.c"
 
+; A min or max compares non-strict (equal values give the same either way),
+; as a select beside it written x >= m does, so that they share a compare.
 ; CHECK-LABEL: _max:
 ; CHECK:       CMP R4, R13
-; CHECK-NEXT:  JMP cc_SGT, ?LBB0_2
+; CHECK-NEXT:  JMP cc_SGE, ?LBB0_2
 define i16 @max(i16 %a, i16 %b) {
   %c = icmp sgt i16 %a, %b
   %r = select i1 %c, i16 %a, i16 %b
@@ -16,7 +18,7 @@ define i16 @max(i16 %a, i16 %b) {
 }
 
 ; CHECK-LABEL: _umin:
-; CHECK:       JMP cc_ULT,
+; CHECK:       JMP cc_ULE,
 define i16 @umin(i16 %a, i16 %b) {
   %c = icmp ult i16 %a, %b
   %r = select i1 %c, i16 %a, i16 %b
