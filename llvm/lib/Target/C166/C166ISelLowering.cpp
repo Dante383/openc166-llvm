@@ -1710,31 +1710,71 @@ C166TargetLowering::EmitInstrWithCustomInserter(MachineInstr &MI,
   MachineFunction *MF = MBB->getParent();
   MachineFunction::iterator It = ++MBB->getIterator();
 
+  // Selects on the same condition straight after this one share its
+  // branch: one diamond with a PHI each, one compare.
+  // What comes between (their constants) moves above the first.
+  SmallVector<MachineInstr *, 4> Group{&MI}, Between, Hoist;
+  unsigned NOps = MI.getNumExplicitOperands();
+  auto UsesGroup = [&](const MachineInstr &I) {
+    for (const MachineOperand &O : I.uses())
+      if (O.isReg())
+        for (MachineInstr *G : Group)
+          if (O.getReg() == G->getOperand(0).getReg())
+            return true;
+    return false;
+  };
+  for (auto Next = std::next(MI.getIterator()); Next != MBB->end(); ++Next) {
+    if (Next->getOpcode() != Opc) {
+      if (Next->mayLoadOrStore() || Next->hasUnmodeledSideEffects() ||
+          Next->isCall() || Next->isTerminator() || Next->isPHI() ||
+          Next->readsRegister(C166::PSW, nullptr) || UsesGroup(*Next) ||
+          Next->getNumExplicitDefs() != 1 ||
+          !Next->getOperand(0).getReg().isVirtual())
+        break;
+      Between.push_back(&*Next);
+      continue;
+    }
+    bool Same = true;
+    for (unsigned I = 3; I != NOps && Same; ++I)
+      Same = Next->getOperand(I).isIdenticalTo(MI.getOperand(I));
+    if (!Same || UsesGroup(*Next))
+      break;
+    Group.push_back(&*Next);
+    Hoist.append(Between);
+    Between.clear();
+  }
+  for (MachineInstr *H : Hoist)
+    MBB->splice(MI.getIterator(), MBB, H->getIterator());
+
   MachineBasicBlock *FalseMBB = MF->CreateMachineBasicBlock(LLVMBB);
   MachineBasicBlock *SinkMBB = MF->CreateMachineBasicBlock(LLVMBB);
   MF->insert(It, FalseMBB);
   MF->insert(It, SinkMBB);
 
   SinkMBB->splice(SinkMBB->begin(), MBB,
-                  std::next(MachineBasicBlock::iterator(MI)), MBB->end());
+                  std::next(MachineBasicBlock::iterator(Group.back())),
+                  MBB->end());
   SinkMBB->transferSuccessorsAndUpdatePHIs(MBB);
   MBB->addSuccessor(FalseMBB);
   MBB->addSuccessor(SinkMBB);
   FalseMBB->addSuccessor(SinkMBB);
 
   MachineInstrBuilder Br = BuildMI(MBB, DL, TII.get(BrOpc));
-  for (unsigned I = 3, E = MI.getNumExplicitOperands(); I != E; ++I)
+  for (unsigned I = 3; I != NOps; ++I)
     Br.add(MI.getOperand(I));
   Br.addMBB(SinkMBB);
   Br.cloneMemRefs(MI);
 
-  BuildMI(*SinkMBB, SinkMBB->begin(), DL, TII.get(C166::PHI),
-          MI.getOperand(0).getReg())
-      .addReg(MI.getOperand(1).getReg())
-      .addMBB(MBB)
-      .addReg(MI.getOperand(2).getReg())
-      .addMBB(FalseMBB);
-
-  MI.eraseFromParent();
+  auto PhiAt = SinkMBB->begin();
+  for (MachineInstr *G : Group) {
+    BuildMI(*SinkMBB, PhiAt, G->getDebugLoc(), TII.get(C166::PHI),
+            G->getOperand(0).getReg())
+        .addReg(G->getOperand(1).getReg())
+        .addMBB(MBB)
+        .addReg(G->getOperand(2).getReg())
+        .addMBB(FalseMBB);
+  }
+  for (MachineInstr *G : Group)
+    G->eraseFromParent();
   return SinkMBB;
 }

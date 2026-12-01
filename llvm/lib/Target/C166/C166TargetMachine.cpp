@@ -424,8 +424,10 @@ public:
 
   // JB/JNB reach only about 256 bytes.
   void addPreEmitPass() override {
-    if (getOptLevel() != CodeGenOptLevel::None)
+    if (getOptLevel() != CodeGenOptLevel::None) {
       addPass(createC166MDOperands());
+      addPass(createC166EdgeMoves());
+    }
     addPass(&BranchRelaxationPassID);
   }
 };
