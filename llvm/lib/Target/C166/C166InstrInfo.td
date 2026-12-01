@@ -764,6 +764,8 @@ def FUN1 : C166Pseudo<(outs GPR:$rd), (ins GPR:$hi, GPR:$lo), "",
 // BMOV Rd.n, Rs.m (for FUN15/FUN1, printed only).
 def BMOVrbit : C166Inst<4, (outs), (ins GPR:$rd, imm16:$n, GPR:$rs, imm16:$m),
                         "BMOV\t$rd.$n, $rs.$m", []>;
+def BMOVNrbit : C166Inst<4, (outs), (ins GPR:$rd, imm16:$n, GPR:$rs, imm16:$m),
+                         "BMOVN\t$rd.$n, $rs.$m", []>;
 // Bits 8-23 of a product, from MDH and MDL (C166MDOperands):
 // MOVB RLd, 0FE0FH / MOVB RHd, 0FE0CH.
 let Defs = [PSW] in
@@ -1135,3 +1137,24 @@ def : Pat<(truncstorei8 (i16 1), (C166Wrapper bitglobal:$g)),
 def : Pat<(truncstorei8 GPR:$v, (C166Wrapper bitglobal:$g)),
           (BMOVbr tglobaladdr:$g, GPR:$v)>;
 }
+
+// Bit n of x as 0 or 1: MOV rd, #0 / BMOV rd.0, x.n (rd is not x).
+let Defs = [PSW], Constraints = "@earlyclobber $rd" in
+def BITX : C166Pseudo<(outs GPR:$rd), (ins GPR:$x, imm16:$n), "", []>;
+let AddedComplexity = 5 in
+def : Pat<(and (srl GPR:$x, imm4:$n), 1), (BITX GPR:$x, imm:$n)>;
+let Defs = [PSW], Constraints = "@earlyclobber $rd" in
+def BITXN : C166Pseudo<(outs GPR:$rd), (ins GPR:$x, imm16:$n), "", []>;
+// A select of 1 and 0 on a bit is the bit (BMOVN for its complement).
+let AddedComplexity = 30 in {
+def : Pat<(C166selectcc (i16 1), (i16 0), (and GPR:$r, singlebit:$m), 0, ccNE),
+          (BITX GPR:$r, (BitNum $m))>;
+def : Pat<(C166selectcc (i16 0), (i16 1), (and GPR:$r, singlebit:$m), 0, ccEQ),
+          (BITX GPR:$r, (BitNum $m))>;
+def : Pat<(C166selectcc (i16 1), (i16 0), (and GPR:$r, singlebit:$m), 0, ccEQ),
+          (BITXN GPR:$r, (BitNum $m))>;
+def : Pat<(C166selectcc (i16 0), (i16 1), (and GPR:$r, singlebit:$m), 0, ccNE),
+          (BITXN GPR:$r, (BitNum $m))>;
+}
+let AddedComplexity = 6 in
+def : Pat<(and (srl (not GPR:$x), imm4:$n), 1), (BITXN GPR:$x, imm:$n)>;

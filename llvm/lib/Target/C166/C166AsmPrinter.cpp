@@ -1116,6 +1116,12 @@ bool C166AsmPrinter::expandPseudo(const MachineInstr *MI) {
     }
     return true;
   }
+  case C166::BITX:
+  case C166::BITXN:
+    emit(C166::MOVri, {Op(0), MCOperand::createImm(0)});
+    emit(MI->getOpcode() == C166::BITX ? C166::BMOVrbit : C166::BMOVNrbit,
+         {Op(0), MCOperand::createImm(0), Op(1), Op(2)});
+    return true;
   case C166::FUN15:
     emit(C166::SHLri, {Op(0), Op(0), MCOperand::createImm(1)});
     emit(C166::BMOVrbit, {Op(0), MCOperand::createImm(0), Op(2),
