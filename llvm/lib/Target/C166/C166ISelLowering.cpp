@@ -599,6 +599,55 @@ SDValue C166TargetLowering::lowerBR_CC(SDValue Op, SelectionDAG &DAG) const {
                      DAG.getTargetConstant(Cond, DL, MVT::i16), Dest);
 }
 
+/// A compare of x with a constant that is a test of x's sign (x > 7FFFH
+/// unsigned, x > -1, ...) as x < 0 or x >= 0, which the move or operation
+/// that made x has set N for. Where the two values selected are x and the
+/// constant, x = constant gives the same either way, so a strict compare
+/// may be made non-strict (and back) to get there: max(x, 0) is
+/// x >= 0 ? x : 0, min(x, 7FFFH) unsigned x >= 0 ? x : 7FFFH.
+static void signTest(SDValue &L, SDValue &R, SDValue T, SDValue F,
+                     ISD::CondCode &CC, SelectionDAG &DAG) {
+  auto *K = dyn_cast<ConstantSDNode>(R);
+  if (!K || L.getValueType() != MVT::i16)
+    return;
+  uint64_t C = K->getZExtValue() & 0xFFFF;
+  // true: x < 0; false: x >= 0.
+  auto Sign = [](ISD::CondCode CC, uint64_t C) -> std::optional<bool> {
+    switch (CC) {
+    case ISD::SETLT:  if (C == 0) return true; break;
+    case ISD::SETGE:  if (C == 0) return false; break;
+    case ISD::SETLE:  if (C == 0xFFFF) return true; break;
+    case ISD::SETGT:  if (C == 0xFFFF) return false; break;
+    case ISD::SETUGT: if (C == 0x7FFF) return true; break;
+    case ISD::SETUGE: if (C == 0x8000) return true; break;
+    case ISD::SETULE: if (C == 0x7FFF) return false; break;
+    case ISD::SETULT: if (C == 0x8000) return false; break;
+    default: break;
+    }
+    return std::nullopt;
+  };
+  std::optional<bool> Neg = Sign(CC, C);
+  if (!Neg && ((T == L && F == R) || (T == R && F == L))) {
+    ISD::CondCode Flip;
+    switch (CC) {
+    case ISD::SETLT: Flip = ISD::SETLE; break;
+    case ISD::SETLE: Flip = ISD::SETLT; break;
+    case ISD::SETGT: Flip = ISD::SETGE; break;
+    case ISD::SETGE: Flip = ISD::SETGT; break;
+    case ISD::SETULT: Flip = ISD::SETULE; break;
+    case ISD::SETULE: Flip = ISD::SETULT; break;
+    case ISD::SETUGT: Flip = ISD::SETUGE; break;
+    case ISD::SETUGE: Flip = ISD::SETUGT; break;
+    default: return;
+    }
+    Neg = Sign(Flip, C);
+  }
+  if (!Neg)
+    return;
+  R = DAG.getConstant(0, SDLoc(R), MVT::i16);
+  CC = *Neg ? ISD::SETLT : ISD::SETGE;
+}
+
 SDValue C166TargetLowering::lowerSELECT_CC(SDValue Op,
                                            SelectionDAG &DAG) const {
   SDValue LHS = Op.getOperand(0);
@@ -607,6 +656,7 @@ SDValue C166TargetLowering::lowerSELECT_CC(SDValue Op,
   SDValue FalseV = Op.getOperand(3);
   ISD::CondCode CC = cast<CondCodeSDNode>(Op.getOperand(4))->get();
   SDLoc DL(Op);
+  signTest(LHS, RHS, TrueV, FalseV, CC, DAG);
   canonicalize(LHS, RHS, CC);
   unsigned Cond = toC166CC(CC);
   foldBooleanTest(LHS, RHS, Cond);

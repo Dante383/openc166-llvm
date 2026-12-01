@@ -482,24 +482,42 @@ C166AsmPrinter::carryAlreadySet(const MachineInstr *MI) const {
 /// = and != 0, and for < 0 and >= 0 as cc_N/cc_NN.
 std::optional<unsigned>
 C166AsmPrinter::flagsAlreadySet(const MachineInstr *MI) const {
-  if (MI->getOpcode() != C166::BRCCri || !MI->getOperand(1).isImm() ||
-      MI->getOperand(1).getImm() != 0)
+  if (MI->getOpcode() != C166::BRCCri || !MI->getOperand(1).isImm())
     return std::nullopt;
   std::optional<unsigned> CC;
-  switch (MI->getOperand(2).getImm()) {
-  case C166CC::EQ:
-  case C166CC::NE:
-    CC = MI->getOperand(2).getImm();
+  unsigned Cond = MI->getOperand(2).getImm();
+  switch (MI->getOperand(1).getImm() & 0xFFFF) {
+  case 0:
+    if (Cond == C166CC::EQ || Cond == C166CC::NE)
+      CC = Cond;
+    else if (Cond == C166CC::SLT)
+      CC = C166CC::N;
+    else if (Cond == C166CC::SGE)
+      CC = C166CC::NN;
     break;
-  case C166CC::SLT:
-    CC = C166CC::N;
+  // Sign tests in other words: r > -1, r <= -1; r > 7FFFH, r < 8000H
+  // unsigned (as min/max with 0 and 7FFFH become).
+  case 0xFFFF:
+    if (Cond == C166CC::SGT)
+      CC = C166CC::NN;
+    else if (Cond == C166CC::SLE)
+      CC = C166CC::N;
     break;
-  case C166CC::SGE:
-    CC = C166CC::NN;
+  case 0x7FFF:
+    if (Cond == C166CC::UGT)
+      CC = C166CC::N;
+    else if (Cond == C166CC::ULE)
+      CC = C166CC::NN;
     break;
-  default:
-    return std::nullopt;
+  case 0x8000:
+    if (Cond == C166CC::UGE)
+      CC = C166CC::N;
+    else if (Cond == C166CC::ULT)
+      CC = C166CC::NN;
+    break;
   }
+  if (!CC)
+    return std::nullopt;
   const MachineInstr *Prev = MI->getPrevNode();
   while (Prev && Prev->isDebugInstr())
     Prev = Prev->getPrevNode();
@@ -508,14 +526,15 @@ C166AsmPrinter::flagsAlreadySet(const MachineInstr *MI) const {
   Register R = MI->getOperand(0).getReg();
   // The high word of an unsigned product against 0: MULU sets V when the
   // product does not fit 16 bits, and the moves since leave it.
-  if (CC == C166CC::EQ || CC == C166CC::NE) {
+  if ((*CC == C166CC::EQ || *CC == C166CC::NE) &&
+      MI->getOperand(1).getImm() == 0) {
     const MachineInstr *P = Prev;
     while (P && (P->isDebugInstr() ||
                  (isMove(P->getOpcode()) && !writes(P, R))))
       P = P->getPrevNode();
     if (P && P->getOpcode() == C166::MULU32 &&
         !P->getOperand(1).isDead() && P->getOperand(1).getReg() == R)
-      return CC == C166CC::NE ? C166CC::V : C166CC::NV;
+      return *CC == C166CC::NE ? C166CC::V : C166CC::NV;
   }
   // MUL32 ends in MOV hi, MDH, or MOV lo, MDL when hi is not needed.
   if (Prev->getOpcode() == C166::MUL32 || Prev->getOpcode() == C166::MULU32) {
