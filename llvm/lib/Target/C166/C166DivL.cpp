@@ -37,6 +37,7 @@
 #include "llvm/IR/Module.h"
 #include "llvm/IR/PatternMatch.h"
 #include "llvm/Pass.h"
+#include "llvm/Transforms/Utils/Local.h"
 
 using namespace llvm;
 using namespace llvm::PatternMatch;
@@ -147,6 +148,158 @@ struct Job {
 };
 } // namespace
 
+/// For a use of the 32-bit quotient Q: whether it is a test of whether Q
+/// fits 16 bits (Fits: true when the test is true for a quotient that
+/// fits), as C writes it: (long)(int)q != q, q > 32767 || q < -32768
+/// (InstCombine: q + 32768 >= 65536), q > 0xFFFF and the like.
+static bool fitTest(ICmpInst *C, Value *Q, bool Signed, bool &Fits) {
+  ConstantRange Want =
+      Signed ? ConstantRange(APInt(32, -32768, true), APInt(32, 32768))
+             : ConstantRange(APInt(32, 0), APInt(32, 65536));
+  Value *L = C->getOperand(0), *R = C->getOperand(1);
+  CmpPredicate Pred = C->getCmpPredicate();
+  // q ==/!= (long)(int)q
+  if (C->isEquality()) {
+    Value *O = L == Q ? R : R == Q ? L : nullptr;
+    if (O && (Signed ? match(O, m_SExt(m_Trunc(m_Specific(Q))))
+                     : match(O, m_ZExt(m_Trunc(m_Specific(Q))))) &&
+        cast<CastInst>(cast<CastInst>(O)->getOperand(0))
+            ->getType()
+            ->isIntegerTy(16)) {
+      Fits = Pred == ICmpInst::ICMP_EQ;
+      return true;
+    }
+  }
+  const APInt *K = nullptr, *Cst;
+  if (!match(R, m_APInt(Cst)))
+    return false;
+  if (L != Q && !match(L, m_Add(m_Specific(Q), m_APInt(K))))
+    return false;
+  ConstantRange Reg = ConstantRange::makeExactICmpRegion(Pred, *Cst);
+  if (K)
+    Reg = Reg.subtract(*K);
+  if (Reg == Want) {
+    Fits = true;
+    return true;
+  }
+  if (Reg == Want.inverse()) {
+    Fits = false;
+    return true;
+  }
+  return false;
+}
+
+/// Whether the use U (of the quotient truncated to 16 bits) only matters
+/// when the quotient fits: a select on a fit test, or in a block reached
+/// only on the fitting side of a branch on one.
+static bool guardedUse(Use &U, ArrayRef<std::pair<ICmpInst *, bool>> Tests,
+                       DominatorTree &DT) {
+  auto *UI = cast<Instruction>(U.getUser());
+  auto FitsWhen = [&](Value *Cond, bool &Fits) {
+    for (auto [T, F] : Tests)
+      if (T == Cond) {
+        Fits = F;
+        return true;
+      }
+    return false;
+  };
+  bool Fits;
+  if (auto *Sel = dyn_cast<SelectInst>(UI))
+    if (U.getOperandNo() != 0 && FitsWhen(Sel->getCondition(), Fits) &&
+        (U.getOperandNo() == 1) == Fits)
+      return true;
+  BasicBlock *UseBB = UI->getParent();
+  if (auto *Phi = dyn_cast<PHINode>(UI))
+    UseBB = Phi->getIncomingBlock(U);
+  for (auto [T, F] : Tests)
+    for (User *TU : T->users())
+      if (auto *Br = dyn_cast<BranchInst>(TU))
+        if (Br->isConditional() && Br->getCondition() == T) {
+          BasicBlockEdge E(Br->getParent(), Br->getSuccessor(F ? 0 : 1));
+          if (isa<PHINode>(UI) ? (E.getEnd() == UI->getParent() &&
+                                  E.getStart() == UseBB) ||
+                                     DT.dominates(E, UseBB)
+                               : DT.dominates(E, UseBB))
+            return true;
+        }
+  return false;
+}
+
+/// A 32 / 16-bit division whose quotient is used only when it fits 16 bits:
+/// the quotient's fit tests and the uses of it truncated to 16 bits, as
+/// DIVL/DIVLU gives both (V set when it does not fit).
+struct Checked {
+  BinaryOperator *Div;
+  Value *X, *Y;
+  bool Signed;
+  SmallVector<std::pair<ICmpInst *, bool>, 2> Tests;
+  SmallVector<TruncInst *, 2> Truncs;
+  SmallVector<IntrinsicInst *, 1> Clamps;   // umin(q, 0FFFFH)
+};
+
+static bool checkedDivision(BinaryOperator *Div, Value *X, Value *Y,
+                            bool Signed, DominatorTree &DT, Checked &C) {
+  C = {Div, X, Y, Signed, {}, {}, {}};
+  for (User *U : Div->users()) {
+    if (auto *Cmp = dyn_cast<ICmpInst>(U)) {
+      bool Fits;
+      if (!fitTest(Cmp, Div, Signed, Fits))
+        return false;
+      C.Tests.push_back({Cmp, Fits});
+    } else if (auto *T = dyn_cast<TruncInst>(U)) {
+      if (!T->getType()->isIntegerTy(16))
+        return false;
+      C.Truncs.push_back(T);
+    } else if (auto *A = dyn_cast<BinaryOperator>(U)) {
+      // q + K of a fit test
+      if (A->getOpcode() != Instruction::Add ||
+          !isa<ConstantInt>(A->getOperand(1)))
+        return false;
+      for (User *AU : A->users()) {
+        auto *Cmp = dyn_cast<ICmpInst>(AU);
+        bool Fits;
+        if (!Cmp || !fitTest(Cmp, Div, Signed, Fits))
+          return false;
+        C.Tests.push_back({Cmp, Fits});
+      }
+    } else if (auto *II = dyn_cast<IntrinsicInst>(U)) {
+      // umin(q, 0FFFFH), truncated: 0FFFFH where q does not fit.
+      const APInt *M;
+      if (Signed || II->getIntrinsicID() != Intrinsic::umin ||
+          !match(II->getArgOperand(1), m_APInt(M)) || *M != 0xFFFF ||
+          any_of(II->users(), [](User *IU) {
+            return !isa<TruncInst>(IU) ||
+                   !cast<TruncInst>(IU)->getType()->isIntegerTy(16);
+          }))
+        return false;
+      C.Clamps.push_back(II);
+    } else if (auto *SE = dyn_cast<CastInst>(U)) {
+      return false;
+    } else {
+      return false;
+    }
+  }
+  if (C.Truncs.empty() && C.Clamps.empty())
+    return false;
+  if (C.Tests.empty() && C.Clamps.empty())
+    return false;
+  // Every use of the 16-bit quotient only where it fits (but the
+  // extension back to 32 bits of a fit test).
+  for (TruncInst *T : C.Truncs)
+    for (Use &U : T->uses()) {
+      auto *Ext = dyn_cast<CastInst>(U.getUser());
+      if (Ext && (isa<SExtInst>(Ext) || isa<ZExtInst>(Ext)) &&
+          all_of(Ext->users(), [&](User *EU) {
+            return any_of(C.Tests,
+                          [&](auto &P) { return P.first == EU; });
+          }))
+        continue;
+      if (!guardedUse(U, C.Tests, DT))
+        return false;
+    }
+  return true;
+}
+
 bool C166DivL::runOnFunction(Function &F) {
   AssumptionCache &AC =
       getAnalysis<AssumptionCacheTracker>().getAssumptionCache(F);
@@ -156,6 +309,7 @@ bool C166DivL::runOnFunction(Function &F) {
   // Everything is checked before anything changes: a remainder finds its
   // quotient's bound through the division.
   SmallVector<Job, 8> Jobs;
+  SmallVector<Checked, 2> Checks;
   for (Instruction &Inst : instructions(F)) {
     auto *I = dyn_cast<BinaryOperator>(&Inst);
     if (!I)
@@ -199,8 +353,13 @@ bool C166DivL::runOnFunction(Function &F) {
             break;
           }
     }
-    if (Q && quotientFits(Q, Signed, I, AC, DT))
+    if (Q && quotientFits(Q, Signed, I, AC, DT)) {
       Jobs.push_back({Rem ? Job::Remainder : Job::Quotient, I, X, Y, Signed});
+      continue;
+    }
+    Checked C;
+    if (!Rem && checkedDivision(I, X, Y, Signed, DT, C))
+      Checks.push_back(C);
   }
 
   for (const Job &J : Jobs) {
@@ -256,7 +415,55 @@ bool C166DivL::runOnFunction(Function &F) {
   for (const Job &J : Jobs)
     if (J.I->use_empty())
       J.I->eraseFromParent();
-  return !Jobs.empty();
+
+  // Divisions used where they fit: the quotient and V of one DIVL/DIVLU
+  // (__c166_divl[u]_qv), at the division.
+  for (Checked &C : Checks) {
+    IRBuilder<> B(C.Div);
+    auto Callee = [&](const char *Suffix, Type *Ty) {
+      FunctionCallee FC = M.getOrInsertFunction(
+          std::string(C.Signed ? "__c166_divl" : "__c166_divlu") + Suffix,
+          FunctionType::get(Ty, {B.getInt32Ty(), B.getInt16Ty()}, false));
+      if (auto *Fn = dyn_cast<Function>(FC.getCallee())) {
+        Fn->setDoesNotThrow();
+        Fn->setDoesNotAccessMemory();
+        Fn->setWillReturn();
+      }
+      return FC;
+    };
+    // One call (one DIVL node): the quotient in the low word, V (0 or 1) in
+    // the high one.
+    CallInst *QV = B.CreateCall(Callee("_qv", B.getInt32Ty()), {C.X, C.Y});
+    QV->setDoesNotThrow();
+    QV->setDoesNotAccessMemory();
+    Value *Q = B.CreateTrunc(QV, B.getInt16Ty());
+    Value *V = B.CreateTrunc(B.CreateLShr(QV, 16), B.getInt16Ty());
+    Value *Ok = B.CreateICmpEQ(V, B.getInt16(0), "fits");
+    for (auto [T, Fits] : C.Tests) {
+      T->replaceAllUsesWith(Fits ? Ok : B.CreateNot(Ok));
+    }
+    for (TruncInst *T : C.Truncs)
+      T->replaceAllUsesWith(Q);
+    for (IntrinsicInst *II : C.Clamps)
+      for (User *U : make_early_inc_range(II->users())) {
+        auto *T = cast<TruncInst>(U);
+        T->replaceAllUsesWith(B.CreateSelect(Ok, Q, B.getInt16(0xFFFF)));
+        T->eraseFromParent();
+      }
+  }
+  // What is left of them goes as dead code (the tests and extensions).
+  SmallVector<WeakTrackingVH, 16> Dead;
+  for (Checked &C : Checks) {
+    for (auto [T, Fits] : C.Tests)
+      Dead.push_back(T);
+    for (TruncInst *T : C.Truncs)
+      Dead.push_back(T);
+    for (IntrinsicInst *II : C.Clamps)
+      Dead.push_back(II);
+    Dead.push_back(C.Div);
+  }
+  RecursivelyDeleteTriviallyDeadInstructionsPermissive(Dead);
+  return !Jobs.empty() || !Checks.empty();
 }
 
 FunctionPass *llvm::createC166DivL() { return new C166DivL(); }

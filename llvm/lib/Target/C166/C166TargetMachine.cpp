@@ -380,10 +380,16 @@ public:
       addPass(new C166NearVAList());
       addPass(createInferAddressSpacesPass(0));
     }
-    if (getOptLevel() != CodeGenOptLevel::None) {
+    // _divu32 and friends as DIVLU/DIVL, while their assumptions are there,
+    // and divisions whose quotient is used where it fits 16 bits as DIVL
+    // and V, before their fit tests become compares of words. At every
+    // optimisation level (as WideShifts below).
+    bool Opt = getOptLevel() != CodeGenOptLevel::None;
+    if (Opt) {
       // Volatile bit updates merged across paths back onto each path
       // (BSET/BCLR, no read-modify-write).
       addPass(createC166VolatileBits());
+      addPass(createC166DivL());
       // 32-bit compares as compares of words before the selects on them
       // become branches.
       addPass(createC166WideCompares());
@@ -393,8 +399,8 @@ public:
     // there without the C runtime. Before CodeGenPrepare, which drops the
     // assumptions that bound a count.
     addPass(createC166WideShifts());
-    // _divu32 and friends as DIVLU/DIVL, while their assumptions are there.
-    addPass(createC166DivL());
+    if (!Opt)
+      addPass(createC166DivL());
     TargetPassConfig::addIRPasses();
   }
 

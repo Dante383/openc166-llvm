@@ -579,6 +579,10 @@ C166AsmPrinter::compareAlreadyMade(const MachineInstr *MI) const {
     switch (I.getOpcode()) {
     case C166::SADDO: case C166::SSUBO: case C166::SADDO32: case C166::SSUBO32:
       return std::nullopt;
+    case C166::DIVL32: case C166::DIVL32z: case C166::MULDIVL:
+      if (I.getOperand(I.getNumExplicitOperands() - 1).getImm() & 4)
+        return std::nullopt;
+      break;
     }
   const MachineOperand &A = MI->getOperand(0), &B = MI->getOperand(1);
   const MachineOperand &PA = T->getOperand(0), &PB = T->getOperand(1);
@@ -1190,8 +1194,14 @@ bool C166AsmPrinter::expandPseudo(const MachineInstr *MI) {
     emit(K & 1 ? C166::DIVLr : C166::DIVLUr, {Op(1 + NIn)});
     if (!MI->getOperand(0).isDead())
       emit(C166::MOVfromMDL, {Op(0)});
-    if (!MI->getOperand(1).isDead())
+    if (K & 4) {
+      // Whether the quotient did not fit: V (MOV leaves it), or a branch
+      // on it as JMP cc_V.
+      if (!MI->getOperand(1).isDead())
+        overflowBit(MI, 1);
+    } else if (!MI->getOperand(1).isDead()) {
       emit(C166::MOVfromMDH, {Op(1)});
+    }
     return true;
   }
   case C166::SDIV16:

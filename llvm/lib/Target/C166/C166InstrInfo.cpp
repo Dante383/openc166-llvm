@@ -314,9 +314,9 @@ unsigned C166InstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
     return 4 + 2 + 4 + 4;
   case C166::DIVL32:
   case C166::DIVL32z:
-    return 4 + 4 + 2 + 4 + 4;
+    return 4 + 4 + 2 + 4 + 4 + 2;   // + 2: MOV/BMOV of V instead of MDH
   case C166::MULDIVL:
-    return 2 + 2 + 4 + 4;
+    return 2 + 2 + 4 + 4 + 2;
   case C166::ADDCMPrr:
     return 2 + 4;
   case C166::ADDCMPri:

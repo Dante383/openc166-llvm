@@ -746,11 +746,20 @@ SDValue C166TargetLowering::LowerCall(TargetLowering::CallLoweringInfo &CLI,
       Fn && Fn->getName().starts_with("__c166_divl") && OutVals.size() == 3) {
     StringRef Name = Fn->getName();
     bool Signed = !Name.starts_with("__c166_divlu");
+    // _qv (32 bits): the quotient, and whether it did not fit (V, 0 or 1)
+    // in the high word, the second result in place of the remainder (kind
+    // bit 2).
+    bool Ov = Name.ends_with("_qv");
     SDValue Div = DAG.getNode(
         C166ISD::DIVL, DL, DAG.getVTList(MVT::i16, MVT::i16), OutVals[0],
         OutVals[1], OutVals[2],
-        DAG.getTargetConstant(Signed ? 1 : 0, DL, MVT::i16));
-    InVals.push_back(Div.getValue(Name.ends_with("_r") ? 1 : 0));
+        DAG.getTargetConstant((Signed ? 1 : 0) | (Ov ? 4 : 0), DL, MVT::i16));
+    if (Ov) {
+      InVals.push_back(Div.getValue(0));
+      InVals.push_back(Div.getValue(1));
+    } else {
+      InVals.push_back(Div.getValue(Name.ends_with("_r") ? 1 : 0));
+    }
     return Chain;
   }
 

@@ -57,11 +57,15 @@ static constexpr int64_t MDLAddr = 0xFE0E, MDHAddr = 0xFE0C;
 static SmallVector<std::pair<unsigned, int64_t>, 2>
 mdResults(const MachineInstr &MI) {
   switch (MI.getOpcode()) {
-  case C166::MUL32:
-  case C166::MULU32:
   case C166::DIVL32:
   case C166::DIVL32z:
   case C166::MULDIVL:
+    // Kind bit 2: the second result is V, not MDH.
+    if (MI.getOperand(MI.getNumExplicitOperands() - 1).getImm() & 4)
+      return {{0, MDLAddr}};
+    return {{0, MDLAddr}, {1, MDHAddr}};
+  case C166::MUL32:
+  case C166::MULU32:
   case C166::SDIVREM16:
   case C166::UDIVREM16:
     return {{0, MDLAddr}, {1, MDHAddr}};
