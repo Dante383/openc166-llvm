@@ -163,7 +163,9 @@ static bool rewrite(StoreInst *S, SmallVectorImpl<StoreInst *> &Next) {
   SmallVector<BasicBlock *, 4> Preds(predecessors(BB));
   // Only the store here: each predecessor computes an update of the
   // address from its own volatile load.
-  if (Tree.size() == 1) {
+  if (none_of(Tree, [](Instruction *I) { return isa<LoadInst>(I); })) {
+    if (Tree.size() != 1)
+      return false;
     auto *VPhi = dyn_cast<PHINode>(S->getValueOperand());
     if (!VPhi || VPhi->getParent() != BB)
       return false;
