@@ -26,7 +26,7 @@ define i16 @q15(i16 %a, i16 %b) {
 ; CHECK-LABEL: _q23:
 ; CHECK: ADD [[H:R[0-9]+]], #128
 ; CHECK: CMP [[H]], #256
-; CHECK-NEXT: ADDC R{{[0-9]+}}, #0
+; CHECK-NEXT: BMOV USR0, C
 define i1 @q23(i32 %p) {
   %s = ashr i32 %p, 23
   %a = add nsw i32 %s, 1

@@ -355,6 +355,9 @@ unsigned C166InstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
   case C166::BITX:
   case C166::BITXN:
     return 2 + 4;
+  case C166::SETUSR0CMPrr:
+  case C166::SETUSR0CMPri:
+    return 4 + 4;
   case C166::UADDSATri:
   case C166::USUBSATri:
     return 4 + 2 + 4;

@@ -1158,3 +1158,14 @@ def : Pat<(C166selectcc (i16 0), (i16 1), (and GPR:$r, singlebit:$m), 0, ccNE),
 }
 let AddedComplexity = 6 in
 def : Pat<(and (srl (not GPR:$x), imm4:$n), 1), (BITXN GPR:$x, imm:$n)>;
+
+// A _Bool result that is an unsigned compare: CMP a, b / BMOV USR0, C
+// (BMOVN for the opposite; bit 0 of y +/- C is C for y = 0).
+let hasSideEffects = 1, Defs = [USR0, PSW] in {
+def SETUSR0CMPrr : C166Pseudo<(outs), (ins GPR:$a, GPR:$b, i16imm:$k), "", []>;
+def SETUSR0CMPri : C166Pseudo<(outs), (ins GPR:$a, imm16:$b, i16imm:$k), "", []>;
+}
+def : Pat<(C166setusr0 (C166addcmp (i16 0), GPR:$a, GPR:$b, timm:$k)),
+          (SETUSR0CMPrr GPR:$a, GPR:$b, timm:$k)>;
+def : Pat<(C166setusr0 (C166addcmp (i16 0), GPR:$a, imm:$b, timm:$k)),
+          (SETUSR0CMPri GPR:$a, imm:$b, timm:$k)>;

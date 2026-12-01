@@ -1140,6 +1140,18 @@ bool C166AsmPrinter::expandPseudo(const MachineInstr *MI) {
     }
     return true;
   }
+  case C166::SETUSR0CMPrr:
+  case C166::SETUSR0CMPri: {
+    if (MI->getOpcode() == C166::SETUSR0CMPrr)
+      emit(C166::CMPrr, {Op(0), Op(1)});
+    else
+      emit(C166::CMPri,
+           {Op(0), MCOperand::createImm(MI->getOperand(1).getImm() & 0xFFFF)});
+    OutStreamer->emitRawText(MI->getOperand(2).getImm() & 1
+                                 ? "\tBMOVN\tUSR0, C"
+                                 : "\tBMOV\tUSR0, C");
+    return true;
+  }
   case C166::BITX:
   case C166::BITXN:
     emit(C166::MOVri, {Op(0), MCOperand::createImm(0)});
