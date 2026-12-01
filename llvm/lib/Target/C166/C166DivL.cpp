@@ -75,6 +75,54 @@ static Value *divisor16(Value *D, bool Signed, IRBuilder<> &B) {
   return nullptr;
 }
 
+/// Whether a branch that leads to BB tests y > x >> 16 for the division
+/// x / y (y 16 bits, zero-extended): the high word of x below y.
+static bool guardedHighWord(BinaryOperator *Div, BasicBlock *BB,
+                            DominatorTree &DT) {
+  Value *X = Div->getOperand(0), *D = Div->getOperand(1);
+  auto IsY = [&](Value *V) {
+    Value *Y;
+    if (V == D)
+      return true;
+    if (match(D, m_ZExt(m_Value(Y))) && V == Y)
+      return true;
+    return false;
+  };
+  auto IsHigh = [&](Value *V) {
+    return match(V, m_LShr(m_Specific(X), m_SpecificInt(16))) ||
+           match(V, m_Trunc(m_LShr(m_Specific(X), m_SpecificInt(16))));
+  };
+  DomTreeNode *N = DT.getNode(BB);
+  for (unsigned Depth = 0; N && N->getIDom() && Depth < 8; ++Depth) {
+    BasicBlock *Dom = N->getIDom()->getBlock();
+    N = N->getIDom();
+    auto *Br = dyn_cast<BranchInst>(Dom->getTerminator());
+    if (!Br || !Br->isConditional())
+      continue;
+    auto *C = dyn_cast<ICmpInst>(Br->getCondition());
+    if (!C)
+      continue;
+    CmpPredicate P = C->getCmpPredicate();
+    Value *A = C->getOperand(0), *B = C->getOperand(1);
+    // y > high on the edge taken when it holds
+    bool YGreater;
+    if (IsY(A) && IsHigh(B) && P == ICmpInst::ICMP_UGT)
+      YGreater = true;
+    else if (IsHigh(A) && IsY(B) && P == ICmpInst::ICMP_ULT)
+      YGreater = true;
+    else if (IsY(A) && IsHigh(B) && P == ICmpInst::ICMP_ULE)
+      YGreater = false;
+    else if (IsHigh(A) && IsY(B) && P == ICmpInst::ICMP_UGE)
+      YGreater = false;
+    else
+      continue;
+    BasicBlockEdge E(Dom, Br->getSuccessor(YGreater ? 0 : 1));
+    if (DT.dominates(E, BB))
+      return true;
+  }
+  return false;
+}
+
 /// Whether an assumption valid at CxtI bounds Q to 0..65535 (Signed:
 /// -32768..32767).
 static bool quotientFits(Value *Q, bool Signed, Instruction *CxtI,
@@ -88,6 +136,14 @@ static bool quotientFits(Value *Q, bool Signed, Instruction *CxtI,
   if (Signed ? ComputeNumSignBits(Q, SQ.DL, &AC, CxtI, &DT) > 16
              : computeKnownBits(Q, SQ).countMinLeadingZeros() >= 16)
     return true;
+  // Unsigned, under a branch on y > x >> 16 (the high word of x below the
+  // divisor), as C guards x / y without _divu32: the quotient is below
+  // 10000H.
+  if (!Signed)
+    if (auto *Div = dyn_cast<BinaryOperator>(Q);
+        Div && Div->getOpcode() == Instruction::UDiv)
+      if (guardedHighWord(Div, CxtI->getParent(), DT))
+        return true;
   // Bounds from several assumptions (q >= -32768, q <= 32767) together.
   ConstantRange Got = ConstantRange::getFull(32);
   for (auto &AV : AC.assumptionsFor(Q)) {
