@@ -20,7 +20,8 @@
 //
 // And a JB/JNB on bit b of x ^ (x >> n) (or x << n) tests whether two bits
 // of x differ, which BCMP x.b1, x.b2 puts in N: BCMP + JMP cc_N (BCMPBR),
-// without working out the XOR.
+// without working out the XOR. And a branch on a _Bool result in USR0 is
+// JB/JNB USR0.
 //
 //===----------------------------------------------------------------------===//
 
@@ -291,6 +292,39 @@ bool C166FlagBranches::mulBranch(MachineBasicBlock &MBB) {
   return true;
 }
 
+/// A branch on a _Bool result just returned in USR0, which selection reads
+/// into a register (MOV r, #0 / BMOV r.0, USR0) and compares with 0: JB or
+/// JNB USR0, when nothing between the two changes USR0.
+static bool usr0Branch(MachineInstr &Br, MachineRegisterInfo &MRI,
+                       const TargetInstrInfo &TII) {
+  if (Br.getOpcode() != C166::BRCCri || !Br.getOperand(0).isReg() ||
+      !Br.getOperand(1).isImm() || Br.getOperand(1).getImm() != 0)
+    return false;
+  unsigned CC = Br.getOperand(2).getImm();
+  if (CC != C166CC::EQ && CC != C166CC::NE)
+    return false;
+  SmallVector<MachineInstr *, 2> Copies;
+  Register R = throughCopies(MRI, Br.getOperand(0).getReg(), Copies);
+  if (!R.isVirtual() || !MRI.hasOneNonDBGUse(R))
+    return false;
+  MachineInstr *Get = MRI.getVRegDef(R);
+  if (!Get || Get->getOpcode() != C166::GETUSR0 ||
+      Get->getParent() != Br.getParent())
+    return false;
+  for (auto I = std::next(Get->getIterator()); &*I != &Br; ++I)
+    if (I->isCall() || I->isInlineAsm() ||
+        I->modifiesRegister(C166::USR0, nullptr))
+      return false;
+  BuildMI(*Br.getParent(), Br, Br.getDebugLoc(),
+          TII.get(CC == C166CC::NE ? C166::JBusr0 : C166::JNBusr0))
+      .add(Br.getOperand(3));
+  Br.eraseFromParent();
+  for (MachineInstr *C : Copies)
+    C->eraseFromParent();
+  Get->eraseFromParent();
+  return true;
+}
+
 bool C166FlagBranches::runOnMachineFunction(MachineFunction &MF) {
   if (skipFunction(MF.getFunction()))
     return false;
@@ -306,6 +340,13 @@ bool C166FlagBranches::runOnMachineFunction(MachineFunction &MF) {
         Xors.push_back(&MI);
   for (MachineInstr *Xor : Xors)
     Changed |= bitsDiffer(*Xor);
+  SmallVector<MachineInstr *, 8> Brs;
+  for (MachineBasicBlock &MBB : MF)
+    for (MachineInstr &MI : MBB)
+      if (MI.getOpcode() == C166::BRCCri)
+        Brs.push_back(&MI);
+  for (MachineInstr *Br : Brs)
+    Changed |= usr0Branch(*Br, *MRI, *TII);
   return Changed;
 }
 

@@ -309,6 +309,8 @@ void C166AsmPrinter::lowerInstruction(const MachineInstr *MI, MCInst &Inst) {
   case C166::BMOVNa:
   case C166::JBa:
   case C166::JNBa:
+  case C166::SETUSR0a:
+  case C166::SETUSR0Na:
     BitOperand = true;
     break;
   default:

@@ -926,6 +926,67 @@ bool C166TargetLowering::CanLowerReturn(
   return CCInfo.CheckReturn(Outs, RetCC_C166);
 }
 
+/// V (a _Bool, extended) is bit Bit of the word W, or its complement:
+/// (W >> n) & 1, (W & 1 << n) != 0, (W & 1 << n) == 0 and the like.
+static bool bitOfWord(SDValue V, SDValue &W, unsigned &Bit, bool &Inv) {
+  Inv = false;
+  while (V.getOpcode() == ISD::ZERO_EXTEND || V.getOpcode() == ISD::ANY_EXTEND ||
+         V.getOpcode() == ISD::TRUNCATE)
+    V = V.getOperand(0);
+  if (V.getOpcode() == ISD::XOR && isOneConstant(V.getOperand(1))) {
+    Inv = true;
+    V = V.getOperand(0);
+    while (V.getOpcode() == ISD::ZERO_EXTEND ||
+           V.getOpcode() == ISD::ANY_EXTEND || V.getOpcode() == ISD::TRUNCATE)
+      V = V.getOperand(0);
+  }
+  if (V.getValueType() != MVT::i16 && V.getValueType() != MVT::i1)
+    return false;
+  auto Pow2 = [](SDValue C, unsigned &N) {
+    auto *K = dyn_cast<ConstantSDNode>(C);
+    if (!K || !isPowerOf2_64(K->getZExtValue() & 0xFFFF) ||
+        (K->getZExtValue() & 0xFFFF) == 0)
+      return false;
+    N = Log2_64(K->getZExtValue() & 0xFFFF);
+    return true;
+  };
+  // (W & 1 << n) ==/!= 0
+  if (V.getOpcode() == ISD::SETCC && isNullConstant(V.getOperand(1)) &&
+      V.getOperand(0).getOpcode() == ISD::AND &&
+      (V.getOperand(0).getValueType() == MVT::i16 ||
+       V.getOperand(0).getValueType() == MVT::i8)) {
+    ISD::CondCode CC = cast<CondCodeSDNode>(V.getOperand(2))->get();
+    if ((CC != ISD::SETNE && CC != ISD::SETEQ) ||
+        !Pow2(V.getOperand(0).getOperand(1), Bit))
+      return false;
+    W = V.getOperand(0).getOperand(0);
+    Inv ^= CC == ISD::SETEQ;
+    return true;
+  }
+  if (V.getValueType() != MVT::i16)
+    return false;
+  // (W >> n) & 1
+  if (V.getOpcode() == ISD::AND && isOneConstant(V.getOperand(1)) &&
+      V.getOperand(0).getOpcode() == ISD::SRL) {
+    auto *K = dyn_cast<ConstantSDNode>(V.getOperand(0).getOperand(1));
+    if (!K || K->getZExtValue() > 15)
+      return false;
+    W = V.getOperand(0).getOperand(0);
+    Bit = K->getZExtValue();
+    return true;
+  }
+  // (W & 1 << n) >> n
+  if (V.getOpcode() == ISD::SRL && V.getOperand(0).getOpcode() == ISD::AND) {
+    auto *K = dyn_cast<ConstantSDNode>(V.getOperand(1));
+    if (!K || !Pow2(V.getOperand(0).getOperand(1), Bit) ||
+        Bit != K->getZExtValue())
+      return false;
+    W = V.getOperand(0).getOperand(0);
+    return true;
+  }
+  return false;
+}
+
 SDValue
 C166TargetLowering::LowerReturn(SDValue Chain, CallingConv::ID CallConv,
                                 bool IsVarArg,
@@ -960,11 +1021,22 @@ C166TargetLowering::LowerReturn(SDValue Chain, CallingConv::ID CallConv,
     }
     if (Outs[VA.getValNo()].OrigTy &&
         Outs[VA.getValNo()].OrigTy->isIntegerTy(1)) {
-      // A _Bool result goes in USR0, as TASKING returns a bit.
-      Chain = DAG.getNode(C166ISD::SETUSR0, DL,
-                          DAG.getVTList(MVT::Other, MVT::Glue),
-                          Glue ? ArrayRef<SDValue>{Chain, Val, Glue}
-                               : ArrayRef<SDValue>{Chain, Val});
+      // A _Bool result goes in USR0, as TASKING returns a bit: from the bit
+      // of a word it is (BMOV USR0, R4.10), or its complement (BMOVN).
+      unsigned Opc = C166ISD::SETUSR0;
+      SmallVector<SDValue, 4> Ops{Chain, Val};
+      SDValue W;
+      unsigned Bit;
+      bool Inv;
+      if (bitOfWord(Val, W, Bit, Inv)) {
+        Opc = Inv ? C166ISD::SETUSR0NB : C166ISD::SETUSR0B;
+        if (W.getValueType() != MVT::i16)
+          W = DAG.getNode(ISD::ANY_EXTEND, DL, MVT::i16, W);
+        Ops = {Chain, W, DAG.getTargetConstant(Bit, DL, MVT::i16)};
+      }
+      if (Glue)
+        Ops.push_back(Glue);
+      Chain = DAG.getNode(Opc, DL, DAG.getVTList(MVT::Other, MVT::Glue), Ops);
       Glue = Chain.getValue(1);
       RetOps.push_back(DAG.getRegister(C166::USR0, MVT::i16));
       continue;

@@ -22,12 +22,37 @@ unsigned char rc(unsigned char x) { return x + 1; }
 // CHECK-NEXT:  RET
 _Bool gt(int x) { return x > 3; }
 
+// A branch on it is JB/JNB USR0; a value from it MOV/BMOV.
 // CHECK-LABEL: _g2:
 // CHECK:       CALL _flag
-// CHECK-NEXT:  MOV R5, #0
-// CHECK-NEXT:  BMOV R5.0, USR0
+// CHECK:       JB USR0,
 _bit flag(void);
 int g2(void) { return flag() ? 5 : 7; }
+// CHECK-LABEL: _g3:
+// CHECK:       CALL _flag
+// CHECK-NEXT:  MOV R[[R:[0-9]+]], #0
+// CHECK-NEXT:  BMOV R[[R]].0, USR0
+int g3v;
+void g3(void) { g3v = flag(); }
+
+// The bit of a word as it is (BMOV USR0, R12.6), or its complement
+// (BMOVN), and a bit of a flag word straight from memory.
+// CHECK-LABEL: _bit6:
+// CHECK:       BMOV USR0, R12.6
+// CHECK-NEXT:  RET
+_Bool bit6(unsigned x) { return (x >> 6) & 1; }
+// CHECK-LABEL: _nbit6:
+// CHECK:       BMOVN USR0, R12.6
+// CHECK-NEXT:  RET
+_Bool nbit6(unsigned x) { return !(x & 0x40); }
+// CHECK-LABEL: _fbit:
+// CHECK:       BMOV USR0, 0FD50H.10
+// CHECK-NEXT:  RET
+_Bool fbit(void) { return (*(volatile unsigned *)0xFD50U >> 10) & 1; }
+// CHECK-LABEL: _fbyte:
+// CHECK:       BMOV USR0, 0FD50H.10
+// CHECK-NEXT:  RET
+_Bool fbyte(void) { return *(volatile unsigned char *)0xFD51U & 4; }
 
 // A struct result comes back in a block the caller reserves on the user
 // stack above the stack arguments; R4 points at it.

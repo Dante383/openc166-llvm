@@ -37,6 +37,12 @@ def C166setusr0  : SDNode<"C166ISD::SETUSR0", SDTypeProfile<0, 1, [SDTCisVT<0, i
                           [SDNPHasChain, SDNPOptInGlue, SDNPOutGlue]>;
 def C166getusr0  : SDNode<"C166ISD::GETUSR0", SDTypeProfile<1, 0, [SDTCisVT<0, i16>]>,
                           [SDNPHasChain, SDNPInGlue, SDNPOutGlue]>;
+// ... from bit n of a word (BMOV USR0, Rw.n), or its complement (BMOVN):
+// (value, n).
+def C166setusr0b : SDNode<"C166ISD::SETUSR0B", SDTypeProfile<0, 2, [SDTCisVT<0, i16>, SDTCisVT<1, i16>]>,
+                          [SDNPHasChain, SDNPOptInGlue, SDNPOutGlue]>;
+def C166setusr0nb : SDNode<"C166ISD::SETUSR0NB", SDTypeProfile<0, 2, [SDTCisVT<0, i16>, SDTCisVT<1, i16>]>,
+                           [SDNPHasChain, SDNPOptInGlue, SDNPOutGlue]>;
 def C166ret      : SDNode<"C166ISD::RET", SDTNone,
                           [SDNPHasChain, SDNPOptInGlue, SDNPVariadic]>;
 def C166Wrapper  : SDNode<"C166ISD::WRAPPER", SDT_C166Wrapper>;
@@ -880,6 +886,11 @@ def JMPI : C166Inst<2, (outs), (ins GPR:$rs), "JMPI\tcc_UC, [$rs]",
 let isBranch = 1, isTerminator = 1 in {
 def JBb  : C166Inst<4, (outs), (ins bitsym:$bit, brtarget:$dst),
                     "JB\t$bit, $dst", []>;
+// On USR0, a _Bool result just returned (C166FlagBranches).
+let Uses = [USR0] in {
+def JBusr0  : C166Inst<4, (outs), (ins brtarget:$dst), "JB\tUSR0, $dst", []>;
+def JNBusr0 : C166Inst<4, (outs), (ins brtarget:$dst), "JNB\tUSR0, $dst", []>;
+}
 def JNBb : C166Inst<4, (outs), (ins bitsym:$bit, brtarget:$dst),
                     "JNB\t$bit, $dst", []>;
 def BCMPrr : C166Inst<4, (outs), (ins GPR:$r, imm16:$b1, imm16:$b2),
@@ -1072,6 +1083,20 @@ let hasSideEffects = 1 in {
 let Defs = [USR0] in
 def SETUSR0 : C166Inst<4, (outs), (ins GPR:$rs), "BMOV\tUSR0, $rs.0",
                        [(C166setusr0 GPR:$rs)]>;
+let Defs = [USR0] in {
+def SETUSR0b : C166Inst<4, (outs), (ins GPR:$rs, imm16:$n), "BMOV\tUSR0, $rs.$n",
+                        [(C166setusr0b GPR:$rs, timm:$n)]>;
+def SETUSR0Nb : C166Inst<4, (outs), (ins GPR:$rs, imm16:$n), "BMOVN\tUSR0, $rs.$n",
+                         [(C166setusr0nb GPR:$rs, timm:$n)]>;
+// A bit of a bit-addressable word in memory, folded from a load by
+// C166InstrInfo::optimizeLoadInstr.
+let mayLoad = 1 in {
+def SETUSR0a : C166Inst<4, (outs), (ins absaddr:$addr, imm16:$n),
+                        "BMOV\tUSR0, $addr.$n", []>;
+def SETUSR0Na : C166Inst<4, (outs), (ins absaddr:$addr, imm16:$n),
+                         "BMOVN\tUSR0, $addr.$n", []>;
+}
+}
 let Uses = [USR0], Defs = [PSW] in
 def GETUSR0 : C166Inst<6, (outs GPR:$rd), (ins),
                        "MOV\t$rd, #0\n\tBMOV\t$rd.0, USR0",

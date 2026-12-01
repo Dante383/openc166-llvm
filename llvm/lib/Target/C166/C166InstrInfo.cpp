@@ -99,6 +99,8 @@ static bool isCondBranch(unsigned Opc) {
   case C166::JNBr:
   case C166::JBa:
   case C166::JNBa:
+  case C166::JBusr0:
+  case C166::JNBusr0:
     return true;
   default:
     return false;
@@ -250,6 +252,12 @@ bool C166InstrInfo::reverseBranchCondition(
   case C166::JNBa:
     Cond[0].setImm(C166::JBa);
     return false;
+  case C166::JBusr0:
+    Cond[0].setImm(C166::JNBusr0);
+    return false;
+  case C166::JNBusr0:
+    Cond[0].setImm(C166::JBusr0);
+    return false;
   }
   return true;
 }
@@ -384,6 +392,8 @@ bool C166InstrInfo::isBranchOffsetInRange(unsigned BranchOpc,
   case C166::JNBr:
   case C166::JBa:
   case C166::JNBa:
+  case C166::JBusr0:
+  case C166::JNBusr0:
     // A signed 8-bit word offset from the next instruction, 4 bytes on;
     // a little margin for the estimate.
     return BrOffset - 4 >= -250 && BrOffset - 4 <= 250;
@@ -409,7 +419,8 @@ MachineInstr *C166InstrInfo::optimizeLoadInstr(MachineInstr &MI,
                                                MachineInstr *&DefMI,
                                                MachineInstr *&CopyMI) const {
   unsigned Opc = MI.getOpcode();
-  if (Opc != C166::JBr && Opc != C166::JNBr)
+  if (Opc != C166::JBr && Opc != C166::JNBr && Opc != C166::SETUSR0b &&
+      Opc != C166::SETUSR0Nb)
     return nullptr;
   const MachineOperand &RegOp = MI.getOperand(0);
   if (!RegOp.isReg() || RegOp.getReg() != FoldAsLoadDefReg || RegOp.getSubReg())
@@ -458,12 +469,17 @@ MachineInstr *C166InstrInfo::optimizeLoadInstr(MachineInstr &MI,
     if (I->mayLoadOrStore() || I->isCall() || I->hasUnmodeledSideEffects())
       return nullptr;
 
-  MachineInstr *New =
-      BuildMI(*MI.getParent(), MI, MI.getDebugLoc(),
-              get(Opc == C166::JBr ? C166::JBa : C166::JNBa))
+  unsigned NewOpc = Opc == C166::JBr       ? C166::JBa
+                    : Opc == C166::JNBr     ? C166::JNBa
+                    : Opc == C166::SETUSR0b ? C166::SETUSR0a
+                                            : C166::SETUSR0Na;
+  MachineInstrBuilder B =
+      BuildMI(*MI.getParent(), MI, MI.getDebugLoc(), get(NewOpc))
           .add(Addr)
-          .addImm(Bit)
-          .add(MI.getOperand(2));
+          .addImm(Bit);
+  if (MI.isBranch())
+    B.add(MI.getOperand(2));
+  MachineInstr *New = B;
   New->setMemRefs(*MI.getMF(), DefMI->memoperands());
   FoldAsLoadDefReg = 0;
   return New;
