@@ -425,6 +425,12 @@ def CPL : C166Inst<2, (outs GPR:$rd), (ins GPR:$src), "CPL\t$rd",
                    [(set GPR:$rd, (not GPR:$src))]>;
 }
 
+// PRIOR Rd, Rs: the number of left shifts that normalize Rs (its leading
+// zeros; 0 for 0), Rs unchanged.
+let Defs = [PSW] in
+def PRIOR : C166Inst<2, (outs GPR:$rd), (ins GPR:$rs), "PRIOR\t$rd, $rs",
+                     [(set GPR:$rd, (ctlz_zero_poison GPR:$rs))]>;
+
 // Shifts and rotates: by the low four bits of a register, or by #0..15.
 multiclass Shift<string mnemonic, SDNode node> {
   let Constraints = "$src = $rd", Defs = [PSW] in {

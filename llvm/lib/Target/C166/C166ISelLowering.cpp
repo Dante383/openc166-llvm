@@ -198,6 +198,10 @@ C166TargetLowering::C166TargetLowering(const TargetMachine &TM,
   setOperationAction(ISD::SDIVREM, MVT::i16, Legal);
   setOperationAction(ISD::UDIVREM, MVT::i16, Legal);
 
+  // PRIOR counts the leading zeros of a nonzero word; ctlz tests for 0.
+  setOperationAction(ISD::CTLZ_ZERO_POISON, MVT::i16, Legal);
+  // The lowest set bit alone, then 15 - its PRIOR.
+  setOperationAction(ISD::CTTZ_ZERO_POISON, MVT::i16, Custom);
   for (unsigned Op : {ISD::CTPOP, ISD::CTLZ, ISD::CTTZ, ISD::BSWAP,
                       ISD::SHL_PARTS, ISD::SRA_PARTS, ISD::SRL_PARTS})
     setOperationAction(Op, MVT::i16, Expand);
@@ -241,6 +245,15 @@ C166TargetLowering::C166TargetLowering(const TargetMachine &TM,
 SDValue C166TargetLowering::LowerOperation(SDValue Op,
                                            SelectionDAG &DAG) const {
   switch (Op.getOpcode()) {
+  case ISD::CTTZ_ZERO_POISON: {
+    SDLoc DL(Op);
+    SDValue X = Op.getOperand(0);
+    SDValue Low = DAG.getNode(ISD::AND, DL, MVT::i16, X,
+                              DAG.getNegative(X, DL, MVT::i16));
+    return DAG.getNode(ISD::SUB, DL, MVT::i16,
+                       DAG.getConstant(15, DL, MVT::i16),
+                       DAG.getNode(ISD::CTLZ_ZERO_POISON, DL, MVT::i16, Low));
+  }
   case ISD::GlobalAddress:
     return lowerGlobalAddress(Op, DAG);
   case ISD::ExternalSymbol:
