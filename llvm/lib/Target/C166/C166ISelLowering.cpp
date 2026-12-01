@@ -1727,6 +1727,7 @@ C166TargetLowering::EmitInstrWithCustomInserter(MachineInstr &MI,
     if (Next->getOpcode() != Opc) {
       if (Next->mayLoadOrStore() || Next->hasUnmodeledSideEffects() ||
           Next->isCall() || Next->isTerminator() || Next->isPHI() ||
+          Next->usesCustomInsertionHook() ||
           Next->readsRegister(C166::PSW, nullptr) || UsesGroup(*Next) ||
           Next->getNumExplicitDefs() != 1 ||
           !Next->getOperand(0).getReg().isVirtual())

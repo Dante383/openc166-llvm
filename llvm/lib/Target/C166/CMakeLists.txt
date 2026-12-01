@@ -21,6 +21,7 @@ add_llvm_target(C166CodeGen
   C166ISelLowering.cpp
   C166MDOperands.cpp
   C166EdgeMoves.cpp
+  C166VolatileBits.cpp
   C166FlagBranches.cpp
   C166FoldLoads.cpp
   C166OverflowSelect.cpp

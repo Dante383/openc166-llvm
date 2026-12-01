@@ -381,6 +381,9 @@ public:
       addPass(createInferAddressSpacesPass(0));
     }
     if (getOptLevel() != CodeGenOptLevel::None) {
+      // Volatile bit updates merged across paths back onto each path
+      // (BSET/BCLR, no read-modify-write).
+      addPass(createC166VolatileBits());
       // 32-bit compares as compares of words before the selects on them
       // become branches.
       addPass(createC166WideCompares());
