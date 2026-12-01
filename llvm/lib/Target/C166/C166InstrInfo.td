@@ -1113,6 +1113,11 @@ let hasSideEffects = 1 in {
 let Defs = [USR0] in
 def SETUSR0 : C166Inst<4, (outs), (ins GPR:$rs), "BMOV\tUSR0, $rs.0",
                        [(C166setusr0 GPR:$rs)]>;
+// A constant result on its path (compiler issue 35).
+let Defs = [USR0] in {
+def BSETusr0 : C166Inst<2, (outs), (ins), "BSET\tUSR0", [(C166setusr0 (i16 1))]>;
+def BCLRusr0 : C166Inst<2, (outs), (ins), "BCLR\tUSR0", [(C166setusr0 (i16 0))]>;
+}
 let Defs = [USR0] in {
 def SETUSR0b : C166Inst<4, (outs), (ins GPR:$rs, imm16:$n), "BMOV\tUSR0, $rs.$n",
                         [(C166setusr0b GPR:$rs, timm:$n)]>;

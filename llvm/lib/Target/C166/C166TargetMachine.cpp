@@ -386,6 +386,9 @@ public:
     // optimisation level (as WideShifts below).
     bool Opt = getOptLevel() != CodeGenOptLevel::None;
     if (Opt) {
+      // A _Bool result decided by branches: their constants on each path,
+      // before the conditions are cloned next to their branches.
+      addPass(createC166BoolReturns());
       // Volatile bit updates merged across paths back onto each path
       // (BSET/BCLR, no read-modify-write).
       addPass(createC166VolatileBits());
