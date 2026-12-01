@@ -1116,6 +1116,16 @@ bool C166AsmPrinter::expandPseudo(const MachineInstr *MI) {
     }
     return true;
   }
+  case C166::FUN15:
+    emit(C166::SHLri, {Op(0), Op(0), MCOperand::createImm(1)});
+    emit(C166::BMOVrbit, {Op(0), MCOperand::createImm(0), Op(2),
+                          MCOperand::createImm(15)});
+    return true;
+  case C166::FUN1:
+    emit(C166::SHRri, {Op(0), Op(0), MCOperand::createImm(1)});
+    emit(C166::BMOVrbit, {Op(0), MCOperand::createImm(15), Op(1),
+                          MCOperand::createImm(0)});
+    return true;
   case C166::MID8MD:
     emit(C166::MOVBra, {Op(0), MCOperand::createImm(0xFE0F)});
     emit(C166::MOVBha, {Op(0), MCOperand::createImm(0xFE0C)});

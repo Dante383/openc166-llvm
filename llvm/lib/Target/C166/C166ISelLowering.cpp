@@ -1465,11 +1465,39 @@ SDValue C166TargetLowering::PerformDAGCombine(SDNode *N,
           break;
         }
       }
+      // (lo >> 15) | (hi << 1), (lo >> 1) | (hi << 15): FUN15, FUN1.
+      if (!Lo)
+        for (int I = 0; I < 2; ++I) {
+          SDValue A = N->getOperand(I), B = N->getOperand(1 - I);
+          auto *CA = A.getOpcode() == ISD::SRL
+                         ? dyn_cast<ConstantSDNode>(A.getOperand(1))
+                         : nullptr;
+          auto *CB = B.getOpcode() == ISD::SHL
+                         ? dyn_cast<ConstantSDNode>(B.getOperand(1))
+                         : nullptr;
+          if (!CA || !CB || CA->getZExtValue() + CB->getZExtValue() != 16 ||
+              A.getOperand(0) == B.getOperand(0) || !A.hasOneUse() ||
+              !B.hasOneUse())
+            continue;
+          unsigned Fun = CA->getZExtValue() == 15   ? C166ISD::FUN15
+                         : CA->getZExtValue() == 1 ? C166ISD::FUN1
+                                                   : 0;
+          if (Fun)
+            return DAG.getNode(Fun, SDLoc(N), MVT::i16, B.getOperand(0),
+                               A.getOperand(0));
+        }
     } else if (auto *C = dyn_cast<ConstantSDNode>(N->getOperand(2))) {
       // fshr(hi, lo, 8) = fshl(hi, lo, 8) = bits 8-23 of hi:lo.
-      if ((C->getZExtValue() & 15) == 8) {
+      unsigned K = C->getZExtValue() & 15;
+      if (K == 8) {
         Hi = N->getOperand(0);
         Lo = N->getOperand(1);
+      } else if ((K == 1 || K == 15) &&
+                 N->getOperand(0) != N->getOperand(1)) {
+        // fshr(hi, lo, 15) = fshl(hi, lo, 1) = (hi << 1) | (lo >> 15).
+        bool Fifteen = (Opc == ISD::FSHR) == (K == 15);
+        return DAG.getNode(Fifteen ? C166ISD::FUN15 : C166ISD::FUN1, SDLoc(N),
+                           MVT::i16, N->getOperand(0), N->getOperand(1));
       }
     }
     // Not a rotate (bswap), where the shifts are as short.

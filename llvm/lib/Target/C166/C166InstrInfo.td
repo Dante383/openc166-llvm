@@ -125,6 +125,12 @@ def C166muldivl : SDNode<"C166ISD::MULDIVL", SDT_C166DivL>;
 def SDT_C166Mid8 : SDTypeProfile<2, 2, [SDTCisVT<0, i16>, SDTCisVT<1, i16>,
                                         SDTCisVT<2, i16>, SDTCisVT<3, i16>]>;
 def C166mid8 : SDNode<"C166ISD::MID8", SDT_C166Mid8>;
+// (hi << 1) | (lo >> 15) and (hi << 15) | (lo >> 1): bits 15-30 and 1-16
+// of hi:lo, one shift and the bit that crosses moved with BMOV: (hi, lo).
+def SDT_C166Fun : SDTypeProfile<1, 2, [SDTCisVT<0, i16>, SDTCisVT<1, i16>,
+                                       SDTCisVT<2, i16>]>;
+def C166fun15 : SDNode<"C166ISD::FUN15", SDT_C166Fun>;
+def C166fun1 : SDNode<"C166ISD::FUN1", SDT_C166Fun>;
 // Signed add/subtract with overflow: (result, overflow as 0 or 1).
 def SDT_C166ArithO : SDTypeProfile<2, 2, [SDTCisVT<0, i16>, SDTCisVT<1, i16>,
                                           SDTCisVT<2, i16>, SDTCisVT<3, i16>]>;
@@ -746,6 +752,18 @@ def MULU32  : C166Pseudo<(outs GPR:$lo, GPR:$hi), (ins GPR:$a, GPR:$b), "",
 let Constraints = "$rd = $lo, $hio = $hi", Defs = [PSW] in
 def MID8 : C166Pseudo<(outs GPR:$rd, GPR:$hio), (ins GPR:$lo, GPR:$hi), "",
                       [(set GPR:$rd, GPR:$hio, (C166mid8 GPR:$lo, GPR:$hi))]>;
+// SHL hi, #1 / BMOV hi.0, lo.15, and SHR lo, #1 / BMOV lo.15, hi.0.
+let Defs = [PSW] in {
+let Constraints = "$rd = $hi" in
+def FUN15 : C166Pseudo<(outs GPR:$rd), (ins GPR:$hi, GPR:$lo), "",
+                       [(set GPR:$rd, (C166fun15 GPR:$hi, GPR:$lo))]>;
+let Constraints = "$rd = $lo" in
+def FUN1 : C166Pseudo<(outs GPR:$rd), (ins GPR:$hi, GPR:$lo), "",
+                      [(set GPR:$rd, (C166fun1 GPR:$hi, GPR:$lo))]>;
+}
+// BMOV Rd.n, Rs.m (for FUN15/FUN1, printed only).
+def BMOVrbit : C166Inst<4, (outs), (ins GPR:$rd, imm16:$n, GPR:$rs, imm16:$m),
+                        "BMOV\t$rd.$n, $rs.$m", []>;
 // Bits 8-23 of a product, from MDH and MDL (C166MDOperands):
 // MOVB RLd, 0FE0FH / MOVB RHd, 0FE0CH.
 let Defs = [PSW] in
