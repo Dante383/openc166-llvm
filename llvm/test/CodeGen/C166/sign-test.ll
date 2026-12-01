@@ -1,21 +1,20 @@
 ; RUN: llc -mtriple=c166 < %s | FileCheck %s
 
 ; max(x, 0), min(x, 7FFFH) unsigned and max(x, 8000H) unsigned test x's
-; sign: the MOV of x has set N, so no CMP.
+; sign: JB/JNB on bit 15, or the N flag the MOV of x has set; no CMP.
 
 ; CHECK-LABEL: _Max0_S16:
-; CHECK:      MOV R4, R12
-; CHECK-NEXT: JMP cc_NN,
-; CHECK:      MOV R4, #0
-
+; CHECK-NOT:  CMP
+; CHECK:      ENDP
 ; CHECK-LABEL: _SatNeg_To_7fff:
-; CHECK:      MOV R4, R12
-; CHECK-NEXT: JMP cc_NN,
-; CHECK:      MOV R4, #32767
-
+; CHECK-NOT:  CMP
+; CHECK:      ENDP
 ; CHECK-LABEL: _umx:
 ; CHECK-NOT:  CMP
 ; CHECK:      ENDP
+
+
+
 define noundef range(i16 0, -32768) i16 @Max0_S16(i16 noundef %a) addrspace(3) {
 entry:
   %cond = tail call addrspace(3) i16 @llvm.smax.i16(i16 %a, i16 0)

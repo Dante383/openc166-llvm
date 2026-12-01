@@ -411,6 +411,7 @@ public:
       addPass(new C166LoopExitValues());
       // After CodeGenPrepare, which would sink the SUB back to its users.
       addPass(createC166SubBranch());
+      addPass(createC166BranchConditions());
     }
   }
 

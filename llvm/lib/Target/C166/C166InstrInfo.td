@@ -952,6 +952,10 @@ def : Pat<(C166selectcc GPR:$t, GPR:$f, GPR:$r, 0, ccSLT),
           (SELECTjb GPR:$t, GPR:$f, GPR:$r, 15)>;
 def : Pat<(C166selectcc GPR:$t, GPR:$f, GPR:$r, -1, ccSGT),
           (SELECTjnb GPR:$t, GPR:$f, GPR:$r, 15)>;
+def : Pat<(C166selectcc GPR:$t, GPR:$f, GPR:$r, 0, ccSGE),
+          (SELECTjnb GPR:$t, GPR:$f, GPR:$r, 15)>;
+def : Pat<(C166selectcc GPR:$t, GPR:$f, GPR:$r, -1, ccSLE),
+          (SELECTjb GPR:$t, GPR:$f, GPR:$r, 15)>;
 // Sign tests are tests of bit 15.
 def : Pat<(C166brcc GPR:$r, 0, ccSLT, bb:$d), (JBr GPR:$r, 15, bb:$d)>;
 def : Pat<(C166brcc GPR:$r, -1, ccSLE, bb:$d), (JBr GPR:$r, 15, bb:$d)>;

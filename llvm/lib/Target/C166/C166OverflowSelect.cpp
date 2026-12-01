@@ -25,8 +25,10 @@
 #include "C166.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/IR/Function.h"
+#include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/IntrinsicInst.h"
+#include "llvm/IR/PatternMatch.h"
 #include "llvm/Pass.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
 
@@ -151,6 +153,54 @@ bool C166OverflowSelect::runOnFunction(Function &F) {
               EV->moveAfter(II);
               Changed = true;
             }
+  // A select or branch on a && b (a || b) of two conditions: the AND (OR)
+  // of the two as 0/1 values, tested again, where a branch per condition
+  // is shorter (JB/JNB on a bit, CMP + JMP). Selection splits a branch on
+  // an AND/OR that only it uses, so a branch gets its own; a select becomes
+  // two, select(a, select(b, x, y), y).
+  for (BasicBlock &BB : F)
+    for (Instruction &I : make_early_inc_range(BB)) {
+      using namespace PatternMatch;
+      auto LogicOf = [](Value *V, Value *&A, Value *&B, bool &And) {
+        if (!V->getType()->isIntegerTy(1) || !isa<Instruction>(V))
+          return false;
+        if (match(V, m_LogicalAnd(m_Value(A), m_Value(B)))) {
+          And = true;
+          return true;
+        }
+        if (match(V, m_LogicalOr(m_Value(A), m_Value(B)))) {
+          And = false;
+          return true;
+        }
+        return false;
+      };
+      Value *A, *Bc;
+      bool And;
+      auto *Br = dyn_cast<BranchInst>(&I);
+      if (Br && Br->isConditional() && !Br->getCondition()->hasOneUse() &&
+          LogicOf(Br->getCondition(), A, Bc, And)) {
+        Instruction *C = cast<Instruction>(Br->getCondition())->clone();
+        C->insertBefore(Br->getIterator());
+        Br->setCondition(C);
+        Changed = true;
+        continue;
+      }
+      auto *Sel = dyn_cast<SelectInst>(&I);
+      if (!Sel || Sel->getType()->isIntegerTy(1) ||
+          !LogicOf(Sel->getCondition(), A, Bc, And))
+        continue;
+      auto *L = cast<Instruction>(Sel->getCondition());
+      IRBuilder<> B(Sel);
+      Value *X = Sel->getTrueValue(), *Y = Sel->getFalseValue();
+      Value *New = And ? B.CreateSelect(A, B.CreateSelect(Bc, X, Y), Y)
+                       : B.CreateSelect(A, X, B.CreateSelect(Bc, X, Y));
+      New->takeName(Sel);
+      Sel->replaceAllUsesWith(New);
+      Sel->eraseFromParent();
+      if (L->use_empty())
+        L->eraseFromParent();
+      Changed = true;
+    }
   // Blocks made here come after the one split, and are visited in turn.
   for (Function::iterator FI = F.begin(); FI != F.end(); ++FI) {
     BasicBlock *BB = &*FI;
@@ -213,4 +263,65 @@ bool C166OverflowSelect::runOnFunction(Function &F) {
 
 FunctionPass *llvm::createC166OverflowSelect() {
   return new C166OverflowSelect();
+}
+
+namespace {
+/// After CodeGenPrepare (which may have moved a branch into a block of its
+/// own, away from its condition): a branch on a && b or a || b gets its own
+/// copy of the condition next to it, which selection splits into a branch
+/// per condition (it does so only for a condition in the branch's block
+/// that nothing else uses).
+class C166BranchConditions : public FunctionPass {
+public:
+  static char ID;
+  C166BranchConditions() : FunctionPass(ID) {}
+  StringRef getPassName() const override {
+    return "C166 branch conditions next to their branches";
+  }
+  bool runOnFunction(Function &F) override {
+    using namespace PatternMatch;
+    bool Changed = false;
+    for (BasicBlock &BB : F) {
+      auto *Br = dyn_cast<BranchInst>(BB.getTerminator());
+      if (!Br || !Br->isConditional())
+        continue;
+      auto *C = dyn_cast<Instruction>(Br->getCondition());
+      Value *A, *B;
+      if (!C || (C->getParent() == &BB && C->hasOneUse()) ||
+          !(match(C, m_LogicalAnd(m_Value(A), m_Value(B))) ||
+            match(C, m_LogicalOr(m_Value(A), m_Value(B)))))
+        continue;
+      Instruction *N = C->clone();
+      N->insertBefore(Br->getIterator());
+      // Its compares too, where they are elsewhere (else each is made a
+      // 0/1 there to be tested here).
+      for (Use &Op : N->operands())
+        if (auto *Cmp = dyn_cast<ICmpInst>(Op.get());
+            Cmp && Cmp->getParent() != &BB) {
+          Instruction *NC = Cmp->clone();
+          NC->insertBefore(N->getIterator());
+          Op.set(NC);
+          // and a mask it tests (x & 1000H), for a JB/JNB on the bit.
+          if (auto *M = dyn_cast<BinaryOperator>(NC->getOperand(0));
+              M && M->getOpcode() == Instruction::And &&
+              isa<ConstantInt>(M->getOperand(1)) && M->getParent() != &BB) {
+            Instruction *NM = M->clone();
+            NM->insertBefore(NC->getIterator());
+            NC->setOperand(0, NM);
+          }
+        }
+      Br->setCondition(N);
+      if (C->use_empty())
+        C->eraseFromParent();
+      Changed = true;
+    }
+    return Changed;
+  }
+};
+} // namespace
+
+char C166BranchConditions::ID = 0;
+
+FunctionPass *llvm::createC166BranchConditions() {
+  return new C166BranchConditions();
 }
