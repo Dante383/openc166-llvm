@@ -60,8 +60,11 @@ def MDH : C166Reg<0, "MDH">;
 
 // Allocation order: caller-saved registers first (TASKING: R1-R5, R10-R15),
 // then the callee-saved R6-R9. R0 is the user stack pointer and reserved.
+// R1-R3 after R10-R15: they are the ones that can be a memory operand's
+// pointer ([Rw], [Rw+]) and have byte halves, so values that need neither
+// leave them to those that do (compiler issue 22).
 def GPR : RegisterClass<"C166", [i16], 16,
-                        (add R4, R5, R1, R2, R3, R10, R11, R12, R13, R14, R15,
+                        (add R4, R5, R10, R11, R12, R13, R14, R15, R1, R2, R3,
                              R6, R7, R8, R9, R0)>;
 
 // Word registers that have byte halves.
