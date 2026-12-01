@@ -854,8 +854,9 @@ std::optional<FarAccess> farAccess(const MachineInstr &MI) {
 
 /// EXTS Rseg, #n (EXTP Rpag, #n) before a _far/_huge access, unless an
 /// earlier one covers it. It covers the accesses right after it with the
-/// same register, as long as none of them changes it and the last one is
-/// at most the fourth instruction.
+/// same register, and those with register-only instructions between them,
+/// as long as none of them changes it and the last one is at most the
+/// fourth instruction.
 void C166AsmPrinter::emitFarExt(const MachineInstr *MI) {
   if (ExtCovered) {
     --ExtCovered;
@@ -863,21 +864,44 @@ void C166AsmPrinter::emitFarExt(const MachineInstr *MI) {
   }
   const TargetRegisterInfo *TRI = MF->getSubtarget().getRegisterInfo();
   FarAccess A = *farAccess(*MI);
-  unsigned N = 1, Used = A.Count;
+  unsigned N = 1, Used = A.Count, Pending = 0;
   const MachineInstr *Prev = MI;
+  // An instruction between two accesses that the sequence may cover: one
+  // printed instruction on registers only (no memory, MDL/MDH or jump),
+  // which leaves the segment register alone.
+  auto Plain = [&](const MachineInstr &I) {
+    return !I.isPseudo() && !I.mayLoadOrStore() && !I.isBranch() &&
+           !I.isCall() && !I.isReturn() && !I.hasUnmodeledSideEffects() &&
+           !I.readsRegister(C166::MDL, TRI) &&
+           !I.readsRegister(C166::MDH, TRI) &&
+           !I.modifiesRegister(C166::MDL, TRI) &&
+           !I.modifiesRegister(C166::MDH, TRI) &&
+           !I.modifiesRegister(A.Seg, TRI) && !I.isInlineAsm();
+  };
   for (const MachineInstr *Next = MI->getNextNode(); Next;
        Next = Next->getNextNode()) {
     if (Next->isMetaInstruction())
       continue;
     std::optional<FarAccess> B = farAccess(*Next);
-    if (!B || B->Far != A.Far || B->Seg != A.Seg || Used + 1 > 4)
+    if (!B) {
+      if (!Plain(*Next) || Used + Pending + 2 > 4)
+        break;
+      // A load into the segment register before it ends the run too.
+      if (Prev->getNumExplicitDefs() && Prev->getOperand(0).isReg() &&
+          TRI->regsOverlap(Prev->getOperand(0).getReg(), A.Seg))
+        break;
+      ++Pending;
+      continue;
+    }
+    if (B->Far != A.Far || B->Seg != A.Seg || Used + Pending + 1 > 4)
       break;
     // A load into the segment register ends the run.
     if (Prev->getNumExplicitDefs() && Prev->getOperand(0).isReg() &&
         TRI->regsOverlap(Prev->getOperand(0).getReg(), A.Seg))
       break;
-    N = Used + 1;
-    Used += B->Count;
+    N = Used + Pending + 1;
+    Used += Pending + B->Count;
+    Pending = 0;
     ++ExtCovered;
     Prev = Next;
   }
