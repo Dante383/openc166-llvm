@@ -337,6 +337,10 @@ unsigned C166InstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
     return 2 + 4 + 2;
   case C166::ABS16:
     return 4 + 2;
+  case C166::MID8:
+    return 2 + 2 + 2;
+  case C166::MID8MD:
+    return 4 + 4;
   case C166::UADDSATri:
   case C166::USUBSATri:
     return 4 + 2 + 4;

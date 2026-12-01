@@ -224,6 +224,8 @@ C166TargetLowering::C166TargetLowering(const TargetMachine &TM,
   setTargetDAGCombine({ISD::ADD, ISD::SUB});
   // / and % of the same operands: one DIV/DIVU (SDIVREM16, UDIVREM16).
   setTargetDAGCombine({ISD::UDIV, ISD::UREM, ISD::SDIV, ISD::SREM});
+  // Bits 8-23 of a 32-bit value: byte moves (MID8).
+  setTargetDAGCombine({ISD::OR, ISD::FSHR, ISD::FSHL});
   setOperationAction(ISD::SUB, MVT::i32, Custom);
 
   setOperationAction(ISD::VASTART, MVT::Other, Custom);
@@ -1298,6 +1300,42 @@ SDValue C166TargetLowering::PerformDAGCombine(SDNode *N,
                                               DAGCombinerInfo &DCI) const {
   SelectionDAG &DAG = DCI.DAG;
   unsigned Opc = N->getOpcode();
+  // (lo >> 8) | (hi << 8), bits 8-23 of hi:lo: MID8, whose byte moves
+  // take bytes 1 and 2 (from MDL/MDH too, C166MDOperands).
+  if (N->getValueType(0) == MVT::i16 &&
+      (Opc == ISD::OR || Opc == ISD::FSHR || Opc == ISD::FSHL)) {
+    SDValue Lo, Hi;
+    if (Opc == ISD::OR) {
+      for (int I = 0; I < 2; ++I) {
+        SDValue A = N->getOperand(I), B = N->getOperand(1 - I);
+        auto *CA = A.getOpcode() == ISD::SRL
+                       ? dyn_cast<ConstantSDNode>(A.getOperand(1))
+                       : nullptr;
+        auto *CB = B.getOpcode() == ISD::SHL
+                       ? dyn_cast<ConstantSDNode>(B.getOperand(1))
+                       : nullptr;
+        if (CA && CB && CA->getZExtValue() == 8 && CB->getZExtValue() == 8 &&
+            A.hasOneUse() && B.hasOneUse()) {
+          Lo = A.getOperand(0);
+          Hi = B.getOperand(0);
+          break;
+        }
+      }
+    } else if (auto *C = dyn_cast<ConstantSDNode>(N->getOperand(2))) {
+      // fshr(hi, lo, 8) = fshl(hi, lo, 8) = bits 8-23 of hi:lo.
+      if ((C->getZExtValue() & 15) == 8) {
+        Hi = N->getOperand(0);
+        Lo = N->getOperand(1);
+      }
+    }
+    // Not a rotate (bswap), where the shifts are as short.
+    if (Lo && Hi && Lo != Hi) {
+      SDLoc DL(N);
+      return DAG.getNode(C166ISD::MID8, DL,
+                         DAG.getVTList(MVT::i16, MVT::i16), Lo, Hi);
+    }
+    return SDValue();
+  }
   // x / y and x % y both there: one DIVREM node, whose quotient and
   // remainder DIV/DIVU leave in MDL and MDH. (The generic combine leaves
   // them apart, as each is legal on its own.)

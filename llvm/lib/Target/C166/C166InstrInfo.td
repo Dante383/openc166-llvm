@@ -114,6 +114,11 @@ def SDT_C166DivL : SDTypeProfile<2, 4, [SDTCisVT<0, i16>, SDTCisVT<1, i16>,
                                         SDTCisVT<4, i16>, SDTCisVT<5, i16>]>;
 def C166divl : SDNode<"C166ISD::DIVL", SDT_C166DivL>;
 def C166muldivl : SDNode<"C166ISD::MULDIVL", SDT_C166DivL>;
+// Bits 8-23 of hi:lo, (lo >> 8) | (hi << 8): (result, hi destroyed) of
+// (lo, hi). MOVB RLd, RHd / MOVB RHd, RLhi where both are byte registers.
+def SDT_C166Mid8 : SDTypeProfile<2, 2, [SDTCisVT<0, i16>, SDTCisVT<1, i16>,
+                                        SDTCisVT<2, i16>, SDTCisVT<3, i16>]>;
+def C166mid8 : SDNode<"C166ISD::MID8", SDT_C166Mid8>;
 // Signed add/subtract with overflow: (result, overflow as 0 or 1).
 def SDT_C166ArithO : SDTypeProfile<2, 2, [SDTCisVT<0, i16>, SDTCisVT<1, i16>,
                                           SDTCisVT<2, i16>, SDTCisVT<3, i16>]>;
@@ -165,6 +170,8 @@ def absaddr : Operand<i16> {
 
 // A word register of R0..R7 used as its low byte: R5 prints as RL5.
 def GPRLlo : RegisterOperand<GPRL, "printLowByte">;
+// ... and as its high byte: R5 prints as RH5.
+def GPRLhi : RegisterOperand<GPRL, "printHighByte">;
 
 def brtarget   : Operand<OtherVT>;
 def calltarget : Operand<i16>;
@@ -695,6 +702,10 @@ let Uses = [MDL] in
 def MOVfromMDL : C166Inst<4, (outs GPR:$rd), (ins), "MOV\t$rd, MDL", []>;
 let Uses = [MDH] in
 def MOVfromMDH : C166Inst<4, (outs GPR:$rd), (ins), "MOV\t$rd, MDH", []>;
+// Byte moves into either half, for MID8 (emitted by the asm printer only).
+def MOVBlh : C166Inst<2, (outs GPRLlo:$rd), (ins GPRLhi:$rs), "MOVB\t$rd, $rs", []>;
+def MOVBhl : C166Inst<2, (outs GPRLhi:$rd), (ins GPRLlo:$rs), "MOVB\t$rd, $rs", []>;
+def MOVBha : C166Inst<4, (outs GPRLhi:$rd), (ins absaddr:$addr), "MOVB\t$rd, $addr", []>;
 
 // Bit 15 of MDL into C (MDL as a short SFR register, added to itself as
 // memory), and MDH with it into y.
@@ -724,6 +735,15 @@ def MUL32   : C166Pseudo<(outs GPR:$lo, GPR:$hi), (ins GPR:$a, GPR:$b), "",
 def MULU32  : C166Pseudo<(outs GPR:$lo, GPR:$hi), (ins GPR:$a, GPR:$b), "",
                          [(set GPR:$lo, GPR:$hi, (umullohi GPR:$a, GPR:$b))]>;
 }
+// Bits 8-23 of hi:lo (C166ISD::MID8). MOVB RLd, RHd / MOVB RHd, RLhi with
+// both in R0..R7, otherwise SHR rd, #8 / SHL hi, #8 / OR rd, hi.
+let Constraints = "$rd = $lo, $hio = $hi", Defs = [PSW] in
+def MID8 : C166Pseudo<(outs GPR:$rd, GPR:$hio), (ins GPR:$lo, GPR:$hi), "",
+                      [(set GPR:$rd, GPR:$hio, (C166mid8 GPR:$lo, GPR:$hi))]>;
+// Bits 8-23 of a product, from MDH and MDL (C166MDOperands):
+// MOVB RLd, 0FE0FH / MOVB RHd, 0FE0CH.
+let Defs = [PSW] in
+def MID8MD : C166Pseudo<(outs GPRL:$rd), (ins), "", []>;
 def SDIV16  : C166Pseudo<(outs GPR:$rd), (ins GPR:$a, GPR:$b), "",
                          [(set GPR:$rd, (sdiv GPR:$a, GPR:$b))]>;
 def UDIV16  : C166Pseudo<(outs GPR:$rd), (ins GPR:$a, GPR:$b), "",

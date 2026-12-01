@@ -35,6 +35,7 @@ public:
   void printMemOperand(const MCInst *MI, unsigned OpNo, raw_ostream &O);
   void printAbsAddr(const MCInst *MI, unsigned OpNo, raw_ostream &O);
   void printLowByte(const MCInst *MI, unsigned OpNo, raw_ostream &O);
+  void printHighByte(const MCInst *MI, unsigned OpNo, raw_ostream &O);
   void printCondCode(const MCInst *MI, unsigned OpNo, raw_ostream &O);
 };
 

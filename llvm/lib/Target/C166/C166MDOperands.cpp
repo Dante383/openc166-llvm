@@ -13,6 +13,11 @@
 //
 //   DIVLU R14 / MOV R5, MDH / ADD R4, R5   ->   DIVLU R14 / ADD R4, MDH
 //
+// Bits 8-23 of a product (MID8 straight after MUL32/MULU32) are moved as
+// bytes: MOVB RL4, 0FE0FH / MOVB RH4, 0FE0CH (the high byte of MDL, the
+// low byte of MDH), and the high byte of one (SHR Rn, #8) as MOVBZ Rn,
+// 0FE0FH.
+//
 // as hand-written code does (SUB R13, MDH / CMP R13, MDH). After register
 // allocation, from the kill flags.
 //
@@ -20,6 +25,7 @@
 
 #include "C166.h"
 #include "C166InstrInfo.h"
+#include "C166RegisterInfo.h"
 #include "C166Subtarget.h"
 #include "MCTargetDesc/C166CondCode.h"
 #include "MCTargetDesc/C166MCTargetDesc.h"
@@ -98,11 +104,43 @@ bool C166MDOperands::runOnMachineFunction(MachineFunction &MF) {
       if (NI == MBB.end())
         continue;
       MachineInstr &N = *NI;
+      // Bits 8-23 of the product: MOVB from the bytes of MDL and MDH.
+      if ((MI.getOpcode() == C166::MUL32 || MI.getOpcode() == C166::MULU32) &&
+          N.getOpcode() == C166::MID8 &&
+          N.getOperand(0).getReg() == MI.getOperand(0).getReg() &&
+          N.getOperand(3).getReg() == MI.getOperand(1).getReg() &&
+          N.getOperand(1).isDead() &&
+          C166::GPRLRegClass.contains(N.getOperand(0).getReg())) {
+        BuildMI(MBB, N, N.getDebugLoc(), TII->get(C166::MID8MD),
+                N.getOperand(0).getReg());
+        N.eraseFromParent();
+        MI.getOperand(0).setIsDead();
+        MI.getOperand(1).setIsDead();
+        Changed = true;
+        continue;
+      }
       for (auto [Idx, Addr] : Results) {
         MachineOperand &Def = MI.getOperand(Idx);
         if (Def.isDead())
           continue;
         Register R = Def.getReg();
+        // The high byte alone (SHR/ASHR R, #8): MOVBZ/MOVBS R, from the
+        // odd address.
+        if ((N.getOpcode() == C166::SHRri || N.getOpcode() == C166::ASHRri) &&
+            N.getOperand(0).getReg() == R && N.getOperand(2).getImm() == 8) {
+          MachineOperand *F = N.findRegisterDefOperand(C166::PSW, nullptr);
+          if (F && !F->isDead())
+            continue;
+          BuildMI(MBB, N, N.getDebugLoc(),
+                  TII->get(N.getOpcode() == C166::SHRri ? C166::MOVBZra
+                                                         : C166::MOVBSra),
+                  R)
+              .addImm(Addr + 1);
+          N.eraseFromParent();
+          Def.setIsDead();
+          Changed = true;
+          break;
+        }
         // The other result must not be the same register.
         if (unsigned Mem = memForm(N.getOpcode())) {
           MachineOperand &Src = N.getOperand(2);

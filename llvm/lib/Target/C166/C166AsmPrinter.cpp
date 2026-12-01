@@ -1007,6 +1007,25 @@ bool C166AsmPrinter::expandPseudo(const MachineInstr *MI) {
          {Op(1), MCOperand::createImm(MI->getOperand(5).getImm() & 0xFFFF)});
     return true;
   }
+  case C166::MID8: {
+    auto IsByteReg = [](Register R) {
+      return C166::GPRLRegClass.contains(R);
+    };
+    if (IsByteReg(MI->getOperand(0).getReg()) &&
+        IsByteReg(MI->getOperand(1).getReg())) {
+      emit(C166::MOVBlh, {Op(0), Op(0)});
+      emit(C166::MOVBhl, {Op(0), Op(1)});
+    } else {
+      emit(C166::SHRri, {Op(0), Op(0), MCOperand::createImm(8)});
+      emit(C166::SHLri, {Op(1), Op(1), MCOperand::createImm(8)});
+      emit(C166::ORrr, {Op(0), Op(0), Op(1)});
+    }
+    return true;
+  }
+  case C166::MID8MD:
+    emit(C166::MOVBra, {Op(0), MCOperand::createImm(0xFE0F)});
+    emit(C166::MOVBha, {Op(0), MCOperand::createImm(0xFE0C)});
+    return true;
   case C166::ABDU16:
   case C166::ABDS16:
   case C166::ABS16: {

@@ -103,3 +103,11 @@ void C166InstPrinter::printLowByte(const MCInst *MI, unsigned OpNo,
          "byte access needs R0..R7");
   O << "RL" << Name[1];
 }
+
+void C166InstPrinter::printHighByte(const MCInst *MI, unsigned OpNo,
+                                    raw_ostream &O) {
+  StringRef Name = getRegisterName(MI->getOperand(OpNo).getReg());
+  assert(Name.size() == 2 && Name[0] == 'R' && Name[1] < '8' &&
+         "byte access needs R0..R7");
+  O << "RH" << Name[1];
+}
