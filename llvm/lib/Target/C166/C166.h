@@ -29,6 +29,7 @@ FunctionPass *createC166SubBranch();
 FunctionPass *createC166WideCompares();
 FunctionPass *createC166MDOperands();
 FunctionPass *createC166EdgeMoves();
+FunctionPass *createC166ConstantsAfterCalls();
 FunctionPass *createC166VolatileBits();
 FunctionPass *createC166BranchConditions();
 void initializeC166AsmPrinterPass(PassRegistry &);

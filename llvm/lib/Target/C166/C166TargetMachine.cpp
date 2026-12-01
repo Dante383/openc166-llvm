@@ -423,8 +423,10 @@ public:
   }
 
   void addPreRegAlloc() override {
-    if (getOptLevel() != CodeGenOptLevel::None)
+    if (getOptLevel() != CodeGenOptLevel::None) {
       addPass(createC166FlagBranches());
+      addPass(createC166ConstantsAfterCalls());
+    }
   }
 
   bool addInstSelector() override {
