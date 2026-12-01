@@ -669,6 +669,46 @@ SDValue C166TargetLowering::lowerSELECT_CC(SDValue Op,
   SDValue FalseV = Op.getOperand(3);
   ISD::CondCode CC = cast<CondCodeSDNode>(Op.getOperand(4))->get();
   SDLoc DL(Op);
+  // An unsigned compare as 0 or 1: the carry of the CMP, MOV r, #0 / CMP
+  // / ADDC r, #0 (a < b) or SUBC r, #0FFFFH (a >= b), no branch.
+  if (LHS.getValueType() == MVT::i16 && isa<ConstantSDNode>(TrueV) &&
+      isa<ConstantSDNode>(FalseV)) {
+    uint64_t T = cast<ConstantSDNode>(TrueV)->getZExtValue() & 0xFFFF;
+    uint64_t F = cast<ConstantSDNode>(FalseV)->getZExtValue() & 0xFFFF;
+    if (((T == 1 && F == 0) || (T == 0 && F == 1)) &&
+        (CC == ISD::SETULT || CC == ISD::SETUGE || CC == ISD::SETUGT ||
+         CC == ISD::SETULE)) {
+      SDValue A = LHS, B = RHS;
+      bool Inv = false, Ok = true;
+      if (isa<ConstantSDNode>(A)) {
+        std::swap(A, B);
+        CC = ISD::getSetCCSwappedOperands(CC);
+      }
+      switch (CC) {
+      case ISD::SETULT: Inv = false; break;
+      case ISD::SETUGE: Inv = true; break;
+      default:
+        Inv = CC == ISD::SETUGT;
+        if (auto *K = dyn_cast<ConstantSDNode>(B)) {
+          if ((K->getZExtValue() & 0xFFFF) == 0xFFFF)
+            Ok = false;
+          else
+            B = DAG.getConstant((K->getZExtValue() + 1) & 0xFFFF, DL,
+                                MVT::i16);
+        } else {
+          std::swap(A, B);
+          Inv = !Inv;
+        }
+        break;
+      }
+      if (Ok && !isa<ConstantSDNode>(A)) {
+        Inv ^= T == 0;
+        return DAG.getNode(C166ISD::ADDCMP, DL, MVT::i16,
+                           DAG.getConstant(0, DL, MVT::i16), A, B,
+                           DAG.getTargetConstant(Inv ? 1 : 0, DL, MVT::i16));
+      }
+    }
+  }
   signTest(LHS, RHS, TrueV, FalseV, CC, DAG);
   canonicalize(LHS, RHS, CC);
   unsigned Cond = toC166CC(CC);
