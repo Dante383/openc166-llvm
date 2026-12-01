@@ -719,6 +719,37 @@ static unsigned highestGPR(const MachineFunction &MF) {
 /// OvIdx, as 0 or 1 (MOV ov, #0; BMOV ov.0, V; MOV leaves V alone). When
 /// the only use is a branch on it right after, that branch is printed as
 /// JMP cc_V / cc_NV instead and the 0/1 is not made.
+/// Whether MDH:MDL hold Hi:Lo where MI is: the MUL32/MULU32 that made
+/// them comes before it (through blocks with one predecessor), with
+/// nothing between that writes MDL/MDH, Lo or Hi.
+static bool mdHoldsProduct(const MachineInstr *MI, Register Lo, Register Hi) {
+  const MachineBasicBlock *MBB = MI->getParent();
+  const MachineInstr *I = MI;
+  for (unsigned Steps = 0; Steps < 64; ++Steps) {
+    I = I ? I->getPrevNode() : nullptr;
+    if (!I) {
+      if (MBB->pred_size() != 1)
+        return false;
+      MBB = *MBB->pred_begin();
+      if (MBB == MI->getParent() || MBB->empty())
+        return false;
+      I = &MBB->back();
+    }
+    if (I->isDebugInstr())
+      continue;
+    if ((I->getOpcode() == C166::MUL32 || I->getOpcode() == C166::MULU32) &&
+        I->getOperand(0).getReg() == Lo && I->getOperand(1).getReg() == Hi &&
+        !I->getOperand(0).isDead() && !I->getOperand(1).isDead())
+      return true;
+    if (I->isCall() || I->isInlineAsm() ||
+        I->modifiesRegister(C166::MDL, nullptr) ||
+        I->modifiesRegister(C166::MDH, nullptr) ||
+        I->modifiesRegister(Lo, nullptr) || I->modifiesRegister(Hi, nullptr))
+      return false;
+  }
+  return false;
+}
+
 void C166AsmPrinter::overflowBit(const MachineInstr *MI, unsigned OvIdx) {
   Register Ov = MI->getOperand(OvIdx).getReg();
   // MOVs between leave V alone.
@@ -1238,6 +1269,10 @@ bool C166AsmPrinter::expandPseudo(const MachineInstr *MI) {
     unsigned K = MI->getOperand(2 + NIn).getImm();
     if (Opc == C166::MULDIVL) {
       emit(K & 2 ? C166::MULrr : C166::MULUrr, {Op(2), Op(3)});
+    } else if (Opc == C166::DIVL32 &&
+               mdHoldsProduct(MI, MI->getOperand(2).getReg(),
+                              MI->getOperand(3).getReg())) {
+      // MDH:MDL still hold the product these were copied from.
     } else {
       if (Opc == C166::DIVL32z)
         emit(C166::MOVZtoMDL, {});
