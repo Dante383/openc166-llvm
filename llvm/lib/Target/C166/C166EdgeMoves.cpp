@@ -100,8 +100,6 @@ bool C166EdgeMoves::runOnMachineFunction(MachineFunction &MF) {
   for (MachineBasicBlock &MBB : MF)
     Blocks.push_back(&MBB);
   for (MachineBasicBlock *B : Blocks) {
-    if (B->pred_size() != 1 || *B->pred_begin() == B)
-      continue;
     MachineBasicBlock *TBB = nullptr, *FBB = nullptr;
     SmallVector<MachineOperand, 6> Cond;
     if (TII->analyzeBranch(*B, TBB, FBB, Cond, false) || Cond.empty() ||
@@ -111,22 +109,57 @@ bool C166EdgeMoves::runOnMachineFunction(MachineFunction &MF) {
     if (!F || TBB == B || F == TBB)
       continue;
     MachineBasicBlock::iterator BrI = B->getFirstTerminator();
-    // The predecessor's branch compared the same.
-    MachineBasicBlock *P = *B->pred_begin();
-    auto PT = P->getFirstTerminator();
-    if (PT == P->end() || !sameCompare(*BrI, *PT))
-      continue;
-    bool OnlyJumps = true;
-    for (auto I = std::next(PT); I != P->end(); ++I)
-      if (!I->isDebugInstr() && I->getOpcode() != C166::JMP)
-        OnlyJumps = false;
-    if (!OnlyJumps)
+    // The instructions to move: all before the branch when the predecessor's
+    // branch compared the same; or the moves between an operation that set
+    // Z and N from r and a BRCC r, #0 that could take those flags
+    // (C166AsmPrinter::flagsAlreadySet: x = a | b; r = x ? r : -1).
+    MachineBasicBlock::iterator From = B->end();
+    if (B->pred_size() == 1 && *B->pred_begin() != B) {
+      MachineBasicBlock *P = *B->pred_begin();
+      auto PT = P->getFirstTerminator();
+      bool OnlyJumps = PT != P->end() && sameCompare(*BrI, *PT);
+      if (OnlyJumps)
+        for (auto I = std::next(PT); I != P->end(); ++I)
+          if (!I->isDebugInstr() && I->getOpcode() != C166::JMP)
+            OnlyJumps = false;
+      if (OnlyJumps)
+        From = B->begin();
+    }
+    if (From == B->end() && BrI->getOpcode() == C166::BRCCri &&
+        BrI->getOperand(1).isImm() && BrI->getOperand(1).getImm() == 0) {
+      Register R = BrI->getOperand(0).getReg();
+      auto I = BrI;
+      while (I != B->begin()) {
+        auto P = std::prev(I);
+        if (P->isDebugInstr() ||
+            ((P->getOpcode() == C166::MOVri || P->getOpcode() == C166::MOVrr) &&
+             !P->modifiesRegister(R, TRI))) {
+          I = P;
+          continue;
+        }
+        if (I != BrI && P->getNumExplicitDefs() == 1 &&
+            P->getOperand(0).isReg() && P->getOperand(0).getReg() == R)
+          switch (P->getOpcode()) {
+          case C166::ADDrr: case C166::ADDri: case C166::SUBrr:
+          case C166::SUBri: case C166::ANDrr: case C166::ANDri:
+          case C166::ORrr: case C166::ORri: case C166::XORrr:
+          case C166::XORri: case C166::NEG: case C166::CPL:
+          case C166::SHLri: case C166::SHRri: case C166::ASHRri:
+            From = I;
+            break;
+          default:
+            break;
+          }
+        break;
+      }
+    }
+    if (From == B->end())
       continue;
     // The moves before the branch: nothing the branch reads, nothing with
     // side effects; what they set is read on one of the two paths only.
     SmallVector<MachineInstr *, 4> Moves;
     bool OK = true, LiveF = false, LiveT = false;
-    for (MachineInstr &MI : make_range(B->begin(), BrI)) {
+    for (MachineInstr &MI : make_range(From, BrI)) {
       if (MI.isDebugInstr())
         continue;
       if (MI.mayStore() || MI.hasUnmodeledSideEffects() || MI.isCall() ||

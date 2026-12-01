@@ -719,10 +719,11 @@ static unsigned highestGPR(const MachineFunction &MF) {
 /// OvIdx, as 0 or 1 (MOV ov, #0; BMOV ov.0, V; MOV leaves V alone). When
 /// the only use is a branch on it right after, that branch is printed as
 /// JMP cc_V / cc_NV instead and the 0/1 is not made.
-/// Whether MDH:MDL hold Hi:Lo where MI is: the MUL32/MULU32 that made
-/// them comes before it (through blocks with one predecessor), with
-/// nothing between that writes MDL/MDH, Lo or Hi.
-static bool mdHoldsProduct(const MachineInstr *MI, Register Lo, Register Hi) {
+/// Whether MDH (High) or MDL holds register R where MI is: the multiply or
+/// divide that left R there (MOV R, MDL / MDH) comes before it, through
+/// blocks with one predecessor, with nothing between that writes MDL, MDH
+/// or R.
+static bool mdHolds(const MachineInstr *MI, Register R, bool High) {
   const MachineBasicBlock *MBB = MI->getParent();
   const MachineInstr *I = MI;
   for (unsigned Steps = 0; Steps < 64; ++Steps) {
@@ -737,14 +738,40 @@ static bool mdHoldsProduct(const MachineInstr *MI, Register Lo, Register Hi) {
     }
     if (I->isDebugInstr())
       continue;
-    if ((I->getOpcode() == C166::MUL32 || I->getOpcode() == C166::MULU32) &&
-        I->getOperand(0).getReg() == Lo && I->getOperand(1).getReg() == Hi &&
-        !I->getOperand(0).isDead() && !I->getOperand(1).isDead())
-      return true;
+    // Its results: (operand, from MDH).
+    SmallVector<std::pair<unsigned, bool>, 2> Res;
+    switch (I->getOpcode()) {
+    case C166::MUL32: case C166::MULU32:
+    case C166::SDIVREM16: case C166::UDIVREM16:
+      Res = {{0, false}, {1, true}};
+      break;
+    case C166::DIVL32: case C166::DIVL32z: case C166::MULDIVL:
+      if (I->getOperand(I->getNumExplicitOperands() - 1).getImm() & 4)
+        Res = {{0, false}};
+      else
+        Res = {{0, false}, {1, true}};
+      break;
+    case C166::MUL16: case C166::SDIV16: case C166::UDIV16:
+      Res = {{0, false}};
+      break;
+    case C166::MULHS16: case C166::MULHU16: case C166::SREM16:
+    case C166::UREM16:
+      Res = {{0, true}};
+      break;
+    default:
+      break;
+    }
+    if (!Res.empty()) {
+      for (auto [Idx, H] : Res)
+        if (H == High && I->getOperand(Idx).getReg() == R &&
+            !I->getOperand(Idx).isDead())
+          return true;
+      return false;
+    }
     if (I->isCall() || I->isInlineAsm() ||
         I->modifiesRegister(C166::MDL, nullptr) ||
         I->modifiesRegister(C166::MDH, nullptr) ||
-        I->modifiesRegister(Lo, nullptr) || I->modifiesRegister(Hi, nullptr))
+        I->modifiesRegister(R, nullptr))
       return false;
   }
   return false;
@@ -1269,16 +1296,15 @@ bool C166AsmPrinter::expandPseudo(const MachineInstr *MI) {
     unsigned K = MI->getOperand(2 + NIn).getImm();
     if (Opc == C166::MULDIVL) {
       emit(K & 2 ? C166::MULrr : C166::MULUrr, {Op(2), Op(3)});
-    } else if (Opc == C166::DIVL32 &&
-               mdHoldsProduct(MI, MI->getOperand(2).getReg(),
-                              MI->getOperand(3).getReg())) {
-      // MDH:MDL still hold the product these were copied from.
     } else {
+      // Not the halves MDL/MDH still hold (from the multiply or division
+      // that made them).
       if (Opc == C166::DIVL32z)
         emit(C166::MOVZtoMDL, {});
-      else
+      else if (!mdHolds(MI, MI->getOperand(2).getReg(), false))
         emit(C166::MOVtoMDL, {Op(2)});
-      emit(C166::MOVtoMDH, {Op(NIn)});
+      if (!mdHolds(MI, MI->getOperand(NIn).getReg(), true))
+        emit(C166::MOVtoMDH, {Op(NIn)});
     }
     emit(K & 1 ? C166::DIVLr : C166::DIVLUr, {Op(1 + NIn)});
     if (!MI->getOperand(0).isDead())
