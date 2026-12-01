@@ -137,6 +137,20 @@ bool C166OverflowSelect::runOnFunction(Function &F) {
   if (skipFunction(F))
     return false;
   bool Changed = false;
+  // The result of an add/subtract/multiply with overflow read in another
+  // block: the value taken out next to the call, so that only it goes
+  // there (the pair, overflow bit included, would be made a register and
+  // the bit a 0/1 nothing uses).
+  for (BasicBlock &BB : F)
+    for (Instruction &I : BB)
+      if (auto *II = dyn_cast<IntrinsicInst>(&I))
+        if (isa<WithOverflowInst>(II))
+          for (User *U : make_early_inc_range(II->users()))
+            if (auto *EV = dyn_cast<ExtractValueInst>(U);
+                EV && EV->getParent() != &BB) {
+              EV->moveAfter(II);
+              Changed = true;
+            }
   // Blocks made here come after the one split, and are visited in turn.
   for (Function::iterator FI = F.begin(); FI != F.end(); ++FI) {
     BasicBlock *BB = &*FI;

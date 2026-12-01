@@ -506,6 +506,17 @@ C166AsmPrinter::flagsAlreadySet(const MachineInstr *MI) const {
   if (!Prev)
     return std::nullopt;
   Register R = MI->getOperand(0).getReg();
+  // The high word of an unsigned product against 0: MULU sets V when the
+  // product does not fit 16 bits, and the moves since leave it.
+  if (CC == C166CC::EQ || CC == C166CC::NE) {
+    const MachineInstr *P = Prev;
+    while (P && (P->isDebugInstr() ||
+                 (isMove(P->getOpcode()) && !writes(P, R))))
+      P = P->getPrevNode();
+    if (P && P->getOpcode() == C166::MULU32 &&
+        !P->getOperand(1).isDead() && P->getOperand(1).getReg() == R)
+      return CC == C166CC::NE ? C166CC::V : C166CC::NV;
+  }
   // MUL32 ends in MOV hi, MDH, or MOV lo, MDL when hi is not needed.
   if (Prev->getOpcode() == C166::MUL32 || Prev->getOpcode() == C166::MULU32) {
     const MachineOperand &Last =
@@ -1140,7 +1151,31 @@ bool C166AsmPrinter::expandPseudo(const MachineInstr *MI) {
          {Op(2), Op(3)});
     if (!MI->getOperand(0).isDead())
       emit(C166::MOVfromMDL, {Op(0)});
-    if (!MI->getOperand(1).isDead())
+    // The high word read only by a test against 0 that jumps on V instead
+    // (flagsAlreadySet) is not needed.
+    bool HiForV = false;
+    if (MI->getOpcode() == C166::MULU32 && !MI->getOperand(1).isDead()) {
+      Register Hi = MI->getOperand(1).getReg();
+      const MachineInstr *N = MI->getNextNode();
+      while (N && (N->isDebugInstr() ||
+                   (isMove(N->getOpcode()) && !N->readsRegister(Hi, nullptr) &&
+                    !writes(N, Hi))))
+        N = N->getNextNode();
+      bool ReadLater = false;
+      if (N)
+        for (const MachineInstr *I = N->getNextNode(); I; I = I->getNextNode())
+          ReadLater |= I->readsRegister(Hi, nullptr);
+      if (N && N->getOpcode() == C166::BRCCri &&
+          N->getOperand(0).getReg() == Hi && !ReadLater) {
+        std::optional<unsigned> CC = flagsAlreadySet(N);
+        HiForV = CC && (*CC == C166CC::V || *CC == C166CC::NV) &&
+                 none_of(MI->getParent()->successors(),
+                         [&](const MachineBasicBlock *S) {
+                   return S->isLiveIn(Hi);
+                 });
+      }
+    }
+    if (!MI->getOperand(1).isDead() && !HiForV)
       emit(C166::MOVfromMDH, {Op(1)});
     return true;
   }
