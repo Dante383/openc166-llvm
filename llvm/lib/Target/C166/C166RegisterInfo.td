@@ -28,11 +28,22 @@ foreach i = 0 - 7 in {
   def RH#i : C166Reg<!add(!mul(i, 2), 1), "RH"#i>;
 }
 
-foreach i = 0 - 7 in
+// R6 and R7, the byte registers beyond R1-R5, are callee-saved (TASKING):
+// using one costs a save and a restore, so the register allocator rather
+// moves a long-lived word value out of R1-R5 (into R10-R15) than takes one
+// for a short-lived byte (compiler issue 20).
+foreach i = 0 - 5 in
   def R#i : C166RegWithSubRegs<i, "R"#i,
                                [!cast<Register>("RL"#i),
                                 !cast<Register>("RH"#i)]>,
             DwarfRegNum<[i]>;
+let CostPerUse = [1] in {
+foreach i = 6 - 7 in
+  def R#i : C166RegWithSubRegs<i, "R"#i,
+                               [!cast<Register>("RL"#i),
+                                !cast<Register>("RH"#i)]>,
+            DwarfRegNum<[i]>;
+}
 foreach i = 8 - 15 in
   def R#i : C166Reg<i, "R"#i>, DwarfRegNum<[i]>;
 
