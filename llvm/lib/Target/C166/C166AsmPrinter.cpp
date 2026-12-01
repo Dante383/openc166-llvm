@@ -400,6 +400,51 @@ C166AsmPrinter::carryAlreadySet(const MachineInstr *MI) const {
         Copy->getOperand(1).getReg() == A && D != A)
       return CC;
   }
+  // a < b (a >= b) after MOV d, a / SUB d, b with only moves and bit jumps
+  // (in a block whose one predecessor ends in them) between: the SUB's
+  // borrow, C. JB/JNB and MOV leave C alone.
+  if (!Imm && (CC == C166CC::ULT || CC == C166CC::UGE)) {
+    const MachineInstr *P = MI;
+    for (unsigned Steps = 0; Steps < 16; ++Steps) {
+      const MachineInstr *Q = prevReal(P);
+      if (!Q) {
+        const MachineBasicBlock *MBB = P->getParent();
+        if (MBB->pred_size() != 1 || *MBB->pred_begin() == MBB)
+          break;
+        const MachineBasicBlock *Pred = *MBB->pred_begin();
+        auto T = Pred->getFirstTerminator();
+        bool BitJumps = true;
+        for (auto I = T; I != Pred->end(); ++I)
+          switch (I->getOpcode()) {
+          case C166::JBr: case C166::JNBr: case C166::JBa: case C166::JNBa:
+          case C166::JMP:
+            break;
+          default:
+            if (!I->isDebugInstr())
+              BitJumps = false;
+          }
+        if (!BitJumps || T == Pred->begin())
+          break;
+        Q = &*std::prev(T);
+        while (Q && Q->isDebugInstr())
+          Q = prevReal(Q);
+        if (!Q)
+          break;
+      }
+      P = Q;
+      if (isMove(P->getOpcode()) && !writes(P, A) && !writes(P, B))
+        continue;
+      if (P->getOpcode() == C166::SUBrr && P->getOperand(2).getReg() == B) {
+        Register D = P->getOperand(0).getReg();
+        const MachineInstr *Copy = prevReal(P);
+        if (Copy && Copy->getOpcode() == C166::MOVrr &&
+            Copy->getOperand(0).getReg() == D &&
+            Copy->getOperand(1).getReg() == A && D != A && D != B)
+          return CC == C166CC::ULT ? C166CC::C : C166CC::NC;
+      }
+      break;
+    }
+  }
   if (Imm)
     return std::nullopt;
   // The carry (borrow) cases: MOVs between leave C alone, as long as they
