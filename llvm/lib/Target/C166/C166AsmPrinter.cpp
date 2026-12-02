@@ -445,6 +445,19 @@ C166AsmPrinter::carryAlreadySet(const MachineInstr *MI) const {
       break;
     }
   }
+  // ADD d, #k; CMP d, #k: the sum is below k exactly when the ADD carried
+  // (MOVs to other registers between leave C alone).
+  if (Imm && (CC == C166CC::ULT || CC == C166CC::UGE) &&
+      MI->getOperand(1).isImm()) {
+    const MachineInstr *P = Prev;
+    while (P && isMove(P->getOpcode()) && !writes(P, A))
+      P = prevReal(P);
+    if (P && P->getOpcode() == C166::ADDri &&
+        P->getOperand(0).getReg() == A && P->getOperand(2).isImm() &&
+        ((P->getOperand(2).getImm() ^ MI->getOperand(1).getImm()) & 0xFFFF) == 0 &&
+        (MI->getOperand(1).getImm() & 0xFFFF) != 0)
+      return CC == C166CC::ULT ? C166CC::C : C166CC::NC;
+  }
   if (Imm)
     return std::nullopt;
   // The carry (borrow) cases: MOVs between leave C alone, as long as they

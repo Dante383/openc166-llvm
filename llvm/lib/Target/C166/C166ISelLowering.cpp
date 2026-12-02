@@ -370,6 +370,22 @@ static void canonicalize(SDValue &LHS, SDValue &RHS, ISD::CondCode &CC) {
     std::swap(LHS, RHS);
     CC = ISD::getSetCCSwappedOperands(CC);
   }
+  // x + k < x is x + k < k (the add carried, either way): the compare with
+  // the constant leaves x dead after the ADD, and C166AsmPrinter takes the
+  // ADD's carry for it.
+  auto PlusK = [](SDValue Sum, SDValue X) {
+    if (Sum.getOpcode() != ISD::ADD || Sum.getValueType() != MVT::i16 ||
+        Sum.getOperand(0) != X)
+      return false;
+    auto *K = dyn_cast<ConstantSDNode>(Sum.getOperand(1));
+    return K && !K->isZero();
+  };
+  if ((CC == ISD::SETUGT || CC == ISD::SETULE) && PlusK(RHS, LHS)) {
+    std::swap(LHS, RHS);
+    CC = ISD::getSetCCSwappedOperands(CC);
+  }
+  if ((CC == ISD::SETULT || CC == ISD::SETUGE) && PlusK(LHS, RHS))
+    RHS = LHS.getOperand(1);
 }
 
 /// A test of a boolean that is itself a compare made into 1 or 0 (a SETCC
@@ -396,6 +412,13 @@ static void foldBooleanTest(SDValue &LHS, SDValue &RHS, unsigned &Cond) {
       if (V.getOpcode() == ISD::UADDO) {
         LHS = SDValue(V.getNode(), 0);
         RHS = V.getOperand(0);
+        // x + k carried when the sum is below k too: x need not live on
+        // for a compare that ADD x, #k makes unnecessary.
+        for (SDValue K : {V.getOperand(1), V.getOperand(0)})
+          if (auto *C = dyn_cast<ConstantSDNode>(K); C && !C->isZero()) {
+            RHS = K;
+            break;
+          }
       } else {
         LHS = V.getOperand(0);
         RHS = V.getOperand(1);
