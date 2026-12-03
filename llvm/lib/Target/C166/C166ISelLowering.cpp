@@ -1743,6 +1743,34 @@ SDValue C166TargetLowering::PerformDAGCombine(SDNode *N,
     }
     return SDValue();
   }
+  // A word compare (unsigned or equality) of x & 0FFH, which only it uses
+  // now (the select of it as a byte stored no longer needs the AND: see
+  // SimplifyDemandedBitsForTargetNode), with a byte constant: a CMPB of x's
+  // low byte, the same compare of zero-extended bytes.
+  if (Opc == C166ISD::BRCC || Opc == C166ISD::SELECT_CC) {
+    unsigned First = Opc == C166ISD::BRCC ? 1 : 2;
+    unsigned Cond = N->getConstantOperandVal(First + 2);
+    SDValue L = N->getOperand(First), R = N->getOperand(First + 1);
+    // (Not a byte read: MOVBZ Rw, x sets the flags a test needs, and
+    // memory compares have their own forms.)
+    auto ZextByte = [](SDValue V) {
+      return V.getOpcode() == ISD::AND && isa<ConstantSDNode>(V.getOperand(1)) &&
+             V.getConstantOperandVal(1) == 0xFF && V.hasOneUse() &&
+             !isa<LoadSDNode>(V.getOperand(0));
+    };
+    auto *K = dyn_cast<ConstantSDNode>(R);
+    // A test for 0 takes the flags of what made the value.
+    if (K && K->isZero() && (Cond == C166CC::EQ || Cond == C166CC::NE))
+      K = nullptr;
+    if ((Cond == C166CC::EQ || Cond == C166CC::NE || Cond == C166CC::ULT ||
+         Cond == C166CC::UGE || Cond == C166CC::UGT || Cond == C166CC::ULE) &&
+        ZextByte(L) && ((K && K->getZExtValue() < 256) || ZextByte(R))) {
+      SmallVector<SDValue, 5> Ops(N->ops());
+      unsigned NewOpc =
+          Opc == C166ISD::BRCC ? C166ISD::BRCCB : C166ISD::SELECT_CCB;
+      return DAG.getNode(NewOpc, SDLoc(N), N->getVTList(), Ops);
+    }
+  }
   // A compare of bytes (CMPB) uses the low bytes of its operands alone:
   // their extensions can go.
   if (Opc == C166ISD::BRCCB || Opc == C166ISD::SELECT_CCB) {
@@ -1883,9 +1911,51 @@ void C166TargetLowering::computeKnownBitsForTargetNode(
         (Op.getConstantOperandVal(Op.getNumOperands() - 1) & 6) == 2)
       Known.Zero.setBitsFrom(8);
     break;
+  // What both values selected have in common.
+  case C166ISD::SELECT_CC:
+  case C166ISD::SELECT_CCB:
+    Known = DAG.computeKnownBits(Op.getOperand(0), Depth + 1)
+                .intersectWith(DAG.computeKnownBits(Op.getOperand(1), Depth + 1));
+    break;
   default:
     break;
   }
+}
+
+/// A select whose result only some bits of are used (a byte stored: *p =
+/// min(*p + c, 80H)) needs only those of the values it selects: an x & 0FFH
+/// there goes, and a compare of it with a byte can be a CMPB.
+bool C166TargetLowering::SimplifyDemandedBitsForTargetNode(
+    SDValue Op, const APInt &DemandedBits, const APInt &DemandedElts,
+    KnownBits &Known, TargetLoweringOpt &TLO, unsigned Depth) const {
+  if (Op.getOpcode() == C166ISD::SELECT_CC ||
+      Op.getOpcode() == C166ISD::SELECT_CCB) {
+    // x & m selected where only bits of m are used: x itself (the AND may
+    // have other users, so not by simplifying it).
+    SmallVector<SDValue, 5> Ops(Op->ops());
+    bool Stripped = false;
+    for (unsigned I = 0; I != 2; ++I) {
+      SDValue V = Ops[I];
+      if (V.getOpcode() == ISD::AND && isa<ConstantSDNode>(V.getOperand(1)) &&
+          (DemandedBits & ~V.getConstantOperandAPInt(1)).isZero()) {
+        Ops[I] = V.getOperand(0);
+        Stripped = true;
+      }
+    }
+    if (Stripped)
+      return TLO.CombineTo(Op, TLO.DAG.getNode(Op.getOpcode(), SDLoc(Op),
+                                               Op.getValueType(), Ops));
+    KnownBits K0, K1;
+    if (SimplifyDemandedBits(Op.getOperand(0), DemandedBits, DemandedElts, K0,
+                             TLO, Depth + 1) ||
+        SimplifyDemandedBits(Op.getOperand(1), DemandedBits, DemandedElts, K1,
+                             TLO, Depth + 1))
+      return true;
+    Known = K0.intersectWith(K1);
+    return false;
+  }
+  return TargetLowering::SimplifyDemandedBitsForTargetNode(
+      Op, DemandedBits, DemandedElts, Known, TLO, Depth);
 }
 
 void C166TargetLowering::ReplaceNodeResults(SDNode *N,
