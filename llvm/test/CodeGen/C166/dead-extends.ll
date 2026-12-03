@@ -26,3 +26,17 @@ join:
   store i8 %b, ptr @dst, align 1
   ret void
 }
+
+; The extended byte as an address ([R4+#d] of the next MOVB): a word read,
+; the MOVBZ stays.
+@tab = external global [256 x i8]
+; CHECK-LABEL: _index:
+; CHECK:      MOVBZ R4, RL4
+; CHECK-NEXT: MOVB RL4, [R4+#NOF _tab]
+define i16 @index(i16 %i) {
+  %b = and i16 %i, 255
+  %p = getelementptr i8, ptr @tab, i16 %b
+  %v = load i8, ptr %p, align 1
+  %z = zext i8 %v to i16
+  ret i16 %z
+}

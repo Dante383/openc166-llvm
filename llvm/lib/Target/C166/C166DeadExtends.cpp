@@ -65,6 +65,14 @@ static ByteKind byteKind(const MachineInstr &MI, const TargetInstrInfo *TII) {
   return ByteKind::None;
 }
 
+static bool isByteOperand(const MachineInstr &MI, unsigned Idx,
+                          const TargetInstrInfo *TII) {
+  if (Idx >= MI.getDesc().getNumOperands())
+    return false;
+  const TargetRegisterClass *RC = TII->getRegClass(MI.getDesc(), Idx);
+  return RC == &C166::GPRLRegClass;
+}
+
 static Fate fateAt(const MachineInstr &MI, Register W, Register L,
                    const TargetRegisterInfo *TRI) {
   const TargetInstrInfo *TII = MI.getMF()->getSubtarget().getInstrInfo();
@@ -76,9 +84,11 @@ static Fate fateAt(const MachineInstr &MI, Register W, Register L,
       continue;
     if (O.getReg() == L || !TRI->regsOverlap(O.getReg(), W))
       continue;
-    // A byte instruction reads RLw, though Rw is written there after
-    // coalescing (MOVB x, R4 stores RL4).
-    if (O.getReg() == W && !O.isImplicit() && Kind != ByteKind::None)
+    // A byte instruction's byte operand (GPRL, printed as its low byte)
+    // reads RLw, though Rw is written there after coalescing (MOVB x, R4
+    // stores RL4); an address register ([R4+#d], GPR) is a word read.
+    if (O.getReg() == W && !O.isImplicit() && Kind != ByteKind::None &&
+        isByteOperand(MI, O.getOperandNo(), TII))
       continue;
     return Fate::Read;
   }
@@ -90,7 +100,8 @@ static Fate fateAt(const MachineInstr &MI, Register W, Register L,
   for (const MachineOperand &O : MI.operands()) {
     if (O.isRegMask() && O.clobbersPhysReg(W))
       return Fate::Dead;
-    if (O.isReg() && O.isDef() && !O.getSubReg() && Kind != ByteKind::Byte &&
+    if (O.isReg() && O.isDef() && !O.getSubReg() &&
+        !(Kind == ByteKind::Byte && isByteOperand(MI, O.getOperandNo(), TII)) &&
         TRI->isSuperRegisterEq(W, O.getReg()) && !MI.readsRegister(W, TRI))
       return Fate::Dead;
   }
