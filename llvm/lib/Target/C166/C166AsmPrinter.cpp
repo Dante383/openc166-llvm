@@ -608,6 +608,11 @@ C166AsmPrinter::flagsAlreadySet(const MachineInstr *MI) const {
   case C166::MOVrr: case C166::MOVri: case C166::MOVrm: case C166::MOVra:
   case C166::MOVBZ: case C166::MOVBS: case C166::MOVBZra: case C166::MOVBSra:
   case C166::POPU: case C166::MOVfromMDL: case C166::MOVfromMDH:
+  // Far and huge loads end in the MOV, MOVBZ or MOVBS of the value.
+  case C166::FLDhw: case C166::FLDhbz: case C166::FLDhbs:
+  case C166::FLDfw: case C166::FLDfbz: case C166::FLDfbs:
+  case C166::FLDAhw: case C166::FLDAhbz: case C166::FLDAhbs:
+  case C166::FLDAfw: case C166::FLDAfbz: case C166::FLDAfbs:
   case C166::ADDrr: case C166::ADDri: case C166::ADDra:
   case C166::SUBrr: case C166::SUBri: case C166::SUBra:
   case C166::ANDrr: case C166::ANDri: case C166::ANDra:

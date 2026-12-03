@@ -7,6 +7,8 @@
 //===----------------------------------------------------------------------===//
 
 #include "C166TargetMachine.h"
+#include "C166AliasAnalysis.h"
+#include "llvm/Passes/PassBuilder.h"
 #include "C166.h"
 #include "C166MachineFunctionInfo.h"
 #include "TargetInfo/C166TargetInfo.h"
@@ -376,6 +378,10 @@ public:
   // address of a local (address space 4) far as soon as it is taken. Where
   // the pointer is only used to access the local, use the near one.
   void addIRPasses() override {
+    // Near words at constant addresses told apart for the codegen passes
+    // too (C166AA).
+    addPass(createC166AAWrapperPass());
+    addPass(createC166ExternalAAWrapperPass());
     if (C166::farDataModel(TM->createDataLayout())) {
       addPass(new C166NearVAList());
       addPass(createInferAddressSpacesPass(0));
@@ -452,6 +458,22 @@ public:
 TargetTransformInfo
 C166TargetMachine::getTargetTransformInfo(const Function &F) const {
   return TargetTransformInfo(std::make_unique<C166TTIImpl>(this, F));
+}
+
+void C166TargetMachine::registerPassBuilderCallbacks(PassBuilder &PB) {
+  PB.registerAnalysisRegistrationCallback([](FunctionAnalysisManager &FAM) {
+    FAM.registerPass([] { return C166AA(); });
+  });
+  PB.registerParseAACallback([](StringRef Name, AAManager &AAM) {
+    if (Name != "c166-aa")
+      return false;
+    AAM.registerFunctionAnalysis<C166AA>();
+    return true;
+  });
+}
+
+void C166TargetMachine::registerDefaultAliasAnalyses(AAManager &AAM) {
+  AAM.registerFunctionAnalysis<C166AA>();
 }
 
 TargetPassConfig *C166TargetMachine::createPassConfig(PassManagerBase &PM) {
