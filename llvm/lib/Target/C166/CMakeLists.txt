@@ -25,7 +25,6 @@ add_llvm_target(C166CodeGen
   C166DeadExtends.cpp
   C166BoolReturns.cpp
   C166DirectStores.cpp
-  C166InvariantLoads.cpp
   C166PutBitPaths.cpp
   C166ConstantsAfterCalls.cpp
   C166VolatileBits.cpp

@@ -36,7 +36,6 @@ FunctionPass *createC166PutBitPaths();
 FunctionPass *createC166ConstantsAfterCalls();
 FunctionPass *createC166VolatileBits();
 FunctionPass *createC166BranchConditions();
-FunctionPass *createC166InvariantLoads();
 void initializeC166AsmPrinterPass(PassRegistry &);
 void initializeC166DAGToDAGISelLegacyPass(PassRegistry &);
 
