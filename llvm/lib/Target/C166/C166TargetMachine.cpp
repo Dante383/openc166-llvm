@@ -400,6 +400,9 @@ public:
       // Volatile bit updates merged across paths back onto each path
       // (BSET/BCLR, no read-modify-write).
       addPass(createC166VolatileBits());
+      // A store through a select of near addresses: a direct store on each
+      // path (compiler issue 39).
+      addPass(createC166DirectStores());
       addPass(createC166DivL());
       // 32-bit compares as compares of words before the selects on them
       // become branches.

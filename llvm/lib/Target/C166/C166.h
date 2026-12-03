@@ -31,6 +31,7 @@ FunctionPass *createC166MDOperands();
 FunctionPass *createC166EdgeMoves();
 FunctionPass *createC166DeadExtends();
 FunctionPass *createC166BoolReturns();
+FunctionPass *createC166DirectStores();
 FunctionPass *createC166PutBitPaths();
 FunctionPass *createC166ConstantsAfterCalls();
 FunctionPass *createC166VolatileBits();
