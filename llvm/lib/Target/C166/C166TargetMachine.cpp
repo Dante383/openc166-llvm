@@ -456,6 +456,8 @@ public:
       addPass(createC166EdgeMoves());
     }
     addPass(&BranchRelaxationPassID);
+    if (getOptLevel() != CodeGenOptLevel::None)
+      addPass(createC166ReturnJumps());
   }
 };
 

@@ -316,12 +316,34 @@ static bool memIncrementsFolded(MachineFunction &MF,
   return Changed;
 }
 
+/// JMP cc_UC to a block that only returns: the return itself (RET, RETS
+/// or RETI; 2 bytes, where JMP takes 4, and no jump at run time).
+static bool returnJumps(MachineFunction &MF, const TargetInstrInfo *TII) {
+  bool Changed = false;
+  for (MachineBasicBlock &MBB : MF) {
+    MachineBasicBlock::iterator T = MBB.getLastNonDebugInstr();
+    if (T == MBB.end() || T->getOpcode() != C166::JMP ||
+        !T->getOperand(0).isMBB())
+      continue;
+    MachineBasicBlock *Dest = T->getOperand(0).getMBB();
+    MachineBasicBlock::iterator R = Dest->getFirstNonDebugInstr();
+    if (R == Dest->end() || !R->isReturn() || std::next(R) != Dest->end())
+      continue;
+    MBB.insert(T, MF.CloneMachineInstr(&*R));
+    T->eraseFromParent();
+    MBB.removeSuccessor(Dest);
+    Changed = true;
+  }
+  return Changed;
+}
+
 bool C166DeadExtends::runOnMachineFunction(MachineFunction &MF) {
   if (!MF.getRegInfo().tracksLiveness())
     return false;
   const TargetRegisterInfo *TRI = MF.getSubtarget().getRegisterInfo();
   bool Changed = memIncrements(MF, TRI);
   Changed |= memIncrementsFolded(MF, TRI);
+  Changed |= returnJumps(MF, MF.getSubtarget().getInstrInfo());
   for (MachineBasicBlock &MBB : MF)
     for (MachineInstr &MI : make_early_inc_range(MBB)) {
       if (MI.getOpcode() != C166::MOVBZ && MI.getOpcode() != C166::MOVBS)
@@ -346,3 +368,20 @@ bool C166DeadExtends::runOnMachineFunction(MachineFunction &MF) {
 }
 
 FunctionPass *llvm::createC166DeadExtends() { return new C166DeadExtends(); }
+
+namespace {
+/// After branch relaxation, which turns a bit test out of range of a
+/// return block into a test over JMP cc_UC to it: the return there.
+class C166ReturnJumps : public MachineFunctionPass {
+public:
+  static char ID;
+  C166ReturnJumps() : MachineFunctionPass(ID) {}
+  StringRef getPassName() const override { return "C166 jumps to returns"; }
+  bool runOnMachineFunction(MachineFunction &MF) override {
+    return returnJumps(MF, MF.getSubtarget().getInstrInfo());
+  }
+};
+} // namespace
+char C166ReturnJumps::ID = 0;
+
+FunctionPass *llvm::createC166ReturnJumps() { return new C166ReturnJumps(); }
