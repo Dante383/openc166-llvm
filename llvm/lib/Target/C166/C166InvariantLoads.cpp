@@ -49,7 +49,7 @@ public:
     AU.addRequired<LoopInfoWrapperPass>();
     AU.addRequired<DominatorTreeWrapperPass>();
     AU.addRequired<ScalarEvolutionWrapperPass>();
-    AU.setPreservesCFG();
+    AU.setPreservesCFG(); // LoopSimplify runs before it, for preheaders
   }
   bool runOnFunction(Function &F) override;
 
@@ -69,10 +69,7 @@ char C166InvariantLoads::ID = 0;
 /// address, plus at most one index whose values scalar evolution bounds.
 std::optional<ConstantRange> C166InvariantLoads::addresses(Value *P,
                                                            uint64_t Size) {
-  // Near (16-bit) pointers only: in the far data models address space 0
-  // is far.
-  if (P->getType()->getPointerAddressSpace() != 0 ||
-      DL->getIndexTypeSizeInBits(P->getType()) != 16 || Size == 0 || Size > 4)
+  if (P->getType()->getPointerAddressSpace() != 0 || Size == 0 || Size > 4)
     return std::nullopt;
   const unsigned W = 16;
   APInt Off(W, 0);
@@ -106,9 +103,7 @@ std::optional<ConstantRange> C166InvariantLoads::addresses(Value *P,
 }
 
 bool C166InvariantLoads::hoist(Loop &L) {
-  // The block entering the loop (it may branch elsewhere too: a load from
-  // a fixed address read there when it is not needed does no harm).
-  BasicBlock *PH = L.getLoopPredecessor();
+  BasicBlock *PH = L.getLoopPreheader();
   BasicBlock *Latch = L.getLoopLatch();
   if (!PH || !Latch)
     return false;
