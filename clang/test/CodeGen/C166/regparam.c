@@ -19,6 +19,14 @@ unsigned long lget(void) __attribute__((c166_return("R6")));
 // CHECK:      MOV R9, [R0+]
 void caller(unsigned x) { ext(x + 1); }
 
+// A register parameter takes no place in R12-R15: b is the first in R12.
+// CHECK-LABEL: _call2:
+// CHECK:       MOV R9, R13
+// CHECK-NOT:   R12
+// CHECK:       CALL
+void two(unsigned a __attribute__((c166_regparam("R9"))), unsigned b);
+void call2(unsigned x, unsigned y) { two(y, x); }
+
 // A byte parameter in R8: its upper byte is not trusted.
 // CHECK-LABEL: _slot:
 // CHECK:       MOVBZ R4, RL{{[0-9]+}}

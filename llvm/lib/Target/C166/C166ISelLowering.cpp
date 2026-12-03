@@ -42,6 +42,17 @@ using Addr = std::pair<SDValue, SDValue>;
 static const MCPhysReg ArgRegs[] = {C166::R12, C166::R13, C166::R14,
                                     C166::R15};
 
+namespace {
+/// The state of CC_C166, with the registers c166_regparam names for the
+/// argument parts, by ValNo (0: none; compiler issue 41). Such a part takes
+/// no place in R12-R15 or on the stack.
+class C166CCState : public CCState {
+public:
+  using CCState::CCState;
+  SmallVector<MCPhysReg, 8> AttrRegs;
+};
+} // namespace
+
 /// Assigns one 16-bit argument part, by the rules of TASKING C166 Classic
 /// (C compiler manual v8.9, section 3.6):
 /// - the first words go in R12, R13, R14, R15;
@@ -59,6 +70,16 @@ static bool CC_C166(unsigned ValNo, MVT ValVT, MVT LocVT,
       LocInfo = CCValAssign::ZExt;
     else
       LocInfo = CCValAssign::AExt;
+  }
+  // c166_regparam: in its register, whose upper byte an assembly caller
+  // promises nothing about.
+  const auto &CS = static_cast<const C166CCState &>(State);
+  if (ValNo < CS.AttrRegs.size() && CS.AttrRegs[ValNo]) {
+    if (LocInfo != CCValAssign::Full)
+      LocInfo = CCValAssign::AExt;
+    State.addLoc(
+        CCValAssign::getReg(ValNo, ValVT, CS.AttrRegs[ValNo], LocVT, LocInfo));
+    return false;
   }
   // A struct passed by value: a copy on the user stack, in words, and
   // everything after it on the stack too.
@@ -814,7 +835,13 @@ SDValue C166TargetLowering::LowerFormalArguments(
   MachineRegisterInfo &RegInfo = MF.getRegInfo();
 
   SmallVector<CCValAssign, 16> ArgLocs;
-  CCState CCInfo(CallConv, IsVarArg, MF, ArgLocs, *DAG.getContext());
+  C166CCState CCInfo(CallConv, IsVarArg, MF, ArgLocs, *DAG.getContext());
+  for (const ISD::InputArg &In : Ins)
+    CCInfo.AttrRegs.push_back(
+        In.isOrigArg() && !In.Flags.isByVal()
+            ? attrPartRegister(MF.getFunction().getAttributes(),
+                               In.getOrigArgIndex(), In.PartOffset)
+            : 0);
   CCInfo.AnalyzeFormalArguments(Ins, CC_C166);
 
   for (const CCValAssign &VA : ArgLocs) {
@@ -836,21 +863,6 @@ SDValue C166TargetLowering::LowerFormalArguments(
         auto [Off, Seg] = C166::nearToFar(Arg, DAG, DL);
         Arg = DAG.getNode(ISD::BUILD_PAIR, DL, MVT::i32, Off, Seg);
       }
-      InVals.push_back(Arg);
-      continue;
-    }
-    MCPhysReg AttrReg = 0;
-    if (Ins[VA.getValNo()].isOrigArg() && !Ins[VA.getValNo()].Flags.isByVal())
-      AttrReg = attrPartRegister(MF.getFunction().getAttributes(),
-                                 Ins[VA.getValNo()].getOrigArgIndex(),
-                                 Ins[VA.getValNo()].PartOffset);
-    if (AttrReg) {
-      // From an assembly caller: nothing known about the upper byte.
-      Register VReg = RegInfo.createVirtualRegister(&C166::GPRRegClass);
-      RegInfo.addLiveIn(AttrReg, VReg);
-      Arg = DAG.getCopyFromReg(Chain, DL, VReg, MVT::i16);
-      if (VA.getValVT() != MVT::i16)
-        Arg = DAG.getNode(ISD::TRUNCATE, DL, VA.getValVT(), Arg);
       InVals.push_back(Arg);
       continue;
     }
@@ -992,8 +1004,35 @@ SDValue C166TargetLowering::LowerCall(TargetLowering::CallLoweringInfo &CLI,
     return DAG.getNode(C166ISD::PUTBIT, DL, MVT::Other, Chain, Ptr, NB, V);
   }
 
+  // c166_regparam / c166_return (issue 41): from the call site, or from the
+  // callee when the call carries none.
+  AttributeList CallAttrs;
+  const Function *Target = nullptr;
+  if (CLI.CB) {
+    CallAttrs = CLI.CB->getAttributes();
+    Target = CLI.CB->getCalledFunction();
+    if (Target)
+      for (unsigned I = 0, E = Target->arg_size(); I != E; ++I)
+        if (!CallAttrs.hasParamAttr(I, "c166-reg") &&
+            Target->hasParamAttribute(I, "c166-reg"))
+          CallAttrs = CallAttrs.addParamAttribute(
+              *DAG.getContext(), I, Target->getAttributes().getParamAttr(I, "c166-reg"));
+  }
+  int RetReg = -1;
+  if (CLI.CB) {
+    RetReg = C166::attrRegister(CLI.CB->getFnAttr("c166-return"));
+    if (RetReg < 0 && Target)
+      RetReg = C166::returnRegister(*Target);
+  }
+  SmallVector<MCPhysReg, 4> Clobbered; // registers the mask must not keep
   SmallVector<CCValAssign, 16> ArgLocs;
-  CCState CCInfo(CLI.CallConv, CLI.IsVarArg, MF, ArgLocs, *DAG.getContext());
+  C166CCState CCInfo(CLI.CallConv, CLI.IsVarArg, MF, ArgLocs,
+                     *DAG.getContext());
+  for (const ISD::OutputArg &Out : Outs)
+    CCInfo.AttrRegs.push_back(
+        CLI.CB && Out.OrigArgIndex < CLI.CB->arg_size() && !Out.Flags.isByVal()
+            ? attrPartRegister(CallAttrs, Out.OrigArgIndex, Out.PartOffset)
+            : 0);
   for (unsigned I = 0, E = Outs.size(); I != E; ++I) {
     MVT VT = Outs[I].VT;
     CCAssignFn *Fn = Outs[I].Flags.isVarArg() ? CC_C166_VarArg : CC_C166;
@@ -1023,27 +1062,6 @@ SDValue C166TargetLowering::LowerCall(TargetLowering::CallLoweringInfo &CLI,
 
   SmallVector<std::pair<Register, SDValue>, 4> RegsToPass;
   SmallVector<SDValue, 8> MemOpChains;
-  // c166_regparam / c166_return (issue 41): from the call site, or from the
-  // callee when the call carries none.
-  AttributeList CallAttrs;
-  const Function *Target = nullptr;
-  if (CLI.CB) {
-    CallAttrs = CLI.CB->getAttributes();
-    Target = CLI.CB->getCalledFunction();
-    if (Target)
-      for (unsigned I = 0, E = Target->arg_size(); I != E; ++I)
-        if (!CallAttrs.hasParamAttr(I, "c166-reg") &&
-            Target->hasParamAttribute(I, "c166-reg"))
-          CallAttrs = CallAttrs.addParamAttribute(
-              *DAG.getContext(), I, Target->getAttributes().getParamAttr(I, "c166-reg"));
-  }
-  int RetReg = -1;
-  if (CLI.CB) {
-    RetReg = C166::attrRegister(CLI.CB->getFnAttr("c166-return"));
-    if (RetReg < 0 && Target)
-      RetReg = C166::returnRegister(*Target);
-  }
-  SmallVector<MCPhysReg, 4> Clobbered; // registers the mask must not keep
   SDValue StackPtr;
   for (unsigned I = 0, E = ArgLocs.size(); I != E; ++I) {
     const CCValAssign &VA = ArgLocs[I];
@@ -1066,19 +1084,10 @@ SDValue C166TargetLowering::LowerCall(TargetLowering::CallLoweringInfo &CLI,
       llvm_unreachable("unexpected argument location");
     }
 
-    if (MCPhysReg R = CLI.CB && Outs[VA.getValNo()].OrigArgIndex < CLI.CB->arg_size()
-                          ? attrPartRegister(CallAttrs,
-                                             Outs[VA.getValNo()].OrigArgIndex,
-                                             Outs[VA.getValNo()].PartOffset)
-                          : 0) {
-      if (Arg.getValueType() != MVT::i16)
-        Arg = DAG.getNode(ISD::ANY_EXTEND, DL, MVT::i16, Arg);
-      RegsToPass.push_back({R, Arg});
-      Clobbered.push_back(R); // the callee may use it up
-      continue;
-    }
     if (VA.isRegLoc()) {
       RegsToPass.push_back({VA.getLocReg(), Arg});
+      if (CCInfo.AttrRegs[I])
+        Clobbered.push_back(VA.getLocReg()); // the callee may use it up
       continue;
     }
     // Outgoing stack arguments are at the bottom of the caller's frame,
