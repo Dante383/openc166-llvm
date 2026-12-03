@@ -34,3 +34,24 @@ d:
 end:
   ret void
 }
+
+; The new value needed after the store (--t != 0): ADD t, ONES and t read
+; again, whose MOV sets the flags for the test.
+@v = global i16 0
+@w = global i16 0
+; CHECK-LABEL: _dec_test:
+; CHECK:      ADD NOF _v, ONES
+; CHECK-NEXT: MOV R4, NOF _v
+; CHECK-NEXT: JMP cc_
+define void @dec_test() {
+  %a = load i16, ptr @v, align 2
+  %n = add i16 %a, -1
+  store i16 %n, ptr @v, align 2
+  %z = icmp eq i16 %n, 0
+  br i1 %z, label %done, label %more
+more:
+  store i16 1, ptr @w, align 2
+  ret void
+done:
+  ret void
+}
