@@ -426,6 +426,33 @@ defm : ALUMem<and, ANDra, 1>;
 defm : ALUMem<or,  ORra,  1>;
 defm : ALUMem<xor, XORra, 1>;
 
+// x op (any-extended byte from a global or a fixed address) as the byte
+// instruction, ADDB Rb, mem: the loaded byte's high byte is unspecified,
+// so a result whose high byte is x's is one the word operation can give.
+let Constraints = "$src = $rd", Defs = [PSW], mayLoad = 1 in
+foreach op = ["ADD", "SUB", "AND", "OR", "XOR"] in
+def op#"Bra" : C166Inst<4, (outs GPRLlo:$rd), (ins GPRLlo:$src, absaddr:$addr),
+                        op#"B\t$rd, $addr", []>;
+multiclass ALUByteMem<SDNode node, Instruction inst, bit commutable> {
+  let AddedComplexity = 13 in {
+    def : Pat<(node GPR:$a, (i16 (extloadi8 (C166Wrapper tglobaladdr:$g)))),
+              (inst GPR:$a, tglobaladdr:$g)>;
+    def : Pat<(node GPR:$a, (i16 (extloadi8 (i16 imm:$m)))),
+              (inst GPR:$a, imm:$m)>;
+    if commutable then {
+      def : Pat<(node (i16 (extloadi8 (C166Wrapper tglobaladdr:$g))), GPR:$a),
+                (inst GPR:$a, tglobaladdr:$g)>;
+      def : Pat<(node (i16 (extloadi8 (i16 imm:$m))), GPR:$a),
+                (inst GPR:$a, imm:$m)>;
+    }
+  }
+}
+defm : ALUByteMem<add, ADDBra, 1>;
+defm : ALUByteMem<sub, SUBBra, 0>;
+defm : ALUByteMem<and, ANDBra, 1>;
+defm : ALUByteMem<or,  ORBra,  1>;
+defm : ALUByteMem<xor, XORBra, 1>;
+
 let Constraints = "$src = $rd", Defs = [PSW] in {
 def NEG : C166Inst<2, (outs GPR:$rd), (ins GPR:$src), "NEG\t$rd",
                    [(set GPR:$rd, (ineg GPR:$src))]>;
