@@ -21,6 +21,7 @@
 #include "llvm/IR/DerivedTypes.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/KnownBits.h"
+#include <cstring>
 
 using namespace llvm;
 
@@ -782,6 +783,28 @@ SDValue C166TargetLowering::lowerVASTART(SDValue Op, SelectionDAG &DAG) const {
   return DAG.getNode(ISD::TokenFactor, DL, MVT::Other, Lo, Hi);
 }
 
+// c166_regparam / c166_return (compiler issue 41): the register an argument
+// part or result part goes in instead of the one the calling convention
+// gives, R<n> for the first word and R<n+1> for the second; 0 for none.
+static MCPhysReg gprNumber(int N) {
+  static const MCPhysReg R[] = {C166::R0,  C166::R1,  C166::R2,  C166::R3,
+                                C166::R4,  C166::R5,  C166::R6,  C166::R7,
+                                C166::R8,  C166::R9,  C166::R10, C166::R11,
+                                C166::R12, C166::R13, C166::R14, C166::R15};
+  return N >= 0 && N <= 15 ? R[N] : 0;
+}
+static MCPhysReg attrPartRegister(const AttributeList &AL, unsigned ArgIdx,
+                                  unsigned PartOffset) {
+  int N = C166::attrRegister(AL.getParamAttr(ArgIdx, "c166-reg"));
+  return N < 0 ? 0 : gprNumber(N + PartOffset / 2);
+}
+static MCPhysReg returnPartRegister(const Function *F, MCPhysReg CCReg) {
+  int N = F ? C166::returnRegister(*F) : -1;
+  if (N < 0)
+    return CCReg;
+  return gprNumber(N + (CCReg == C166::R5 ? 1 : 0));
+}
+
 SDValue C166TargetLowering::LowerFormalArguments(
     SDValue Chain, CallingConv::ID CallConv, bool IsVarArg,
     const SmallVectorImpl<ISD::InputArg> &Ins, const SDLoc &DL,
@@ -813,6 +836,21 @@ SDValue C166TargetLowering::LowerFormalArguments(
         auto [Off, Seg] = C166::nearToFar(Arg, DAG, DL);
         Arg = DAG.getNode(ISD::BUILD_PAIR, DL, MVT::i32, Off, Seg);
       }
+      InVals.push_back(Arg);
+      continue;
+    }
+    MCPhysReg AttrReg = 0;
+    if (Ins[VA.getValNo()].isOrigArg() && !Ins[VA.getValNo()].Flags.isByVal())
+      AttrReg = attrPartRegister(MF.getFunction().getAttributes(),
+                                 Ins[VA.getValNo()].getOrigArgIndex(),
+                                 Ins[VA.getValNo()].PartOffset);
+    if (AttrReg) {
+      // From an assembly caller: nothing known about the upper byte.
+      Register VReg = RegInfo.createVirtualRegister(&C166::GPRRegClass);
+      RegInfo.addLiveIn(AttrReg, VReg);
+      Arg = DAG.getCopyFromReg(Chain, DL, VReg, MVT::i16);
+      if (VA.getValVT() != MVT::i16)
+        Arg = DAG.getNode(ISD::TRUNCATE, DL, VA.getValVT(), Arg);
       InVals.push_back(Arg);
       continue;
     }
@@ -985,6 +1023,27 @@ SDValue C166TargetLowering::LowerCall(TargetLowering::CallLoweringInfo &CLI,
 
   SmallVector<std::pair<Register, SDValue>, 4> RegsToPass;
   SmallVector<SDValue, 8> MemOpChains;
+  // c166_regparam / c166_return (issue 41): from the call site, or from the
+  // callee when the call carries none.
+  AttributeList CallAttrs;
+  const Function *Target = nullptr;
+  if (CLI.CB) {
+    CallAttrs = CLI.CB->getAttributes();
+    Target = CLI.CB->getCalledFunction();
+    if (Target)
+      for (unsigned I = 0, E = Target->arg_size(); I != E; ++I)
+        if (!CallAttrs.hasParamAttr(I, "c166-reg") &&
+            Target->hasParamAttribute(I, "c166-reg"))
+          CallAttrs = CallAttrs.addParamAttribute(
+              *DAG.getContext(), I, Target->getAttributes().getParamAttr(I, "c166-reg"));
+  }
+  int RetReg = -1;
+  if (CLI.CB) {
+    RetReg = C166::attrRegister(CLI.CB->getFnAttr("c166-return"));
+    if (RetReg < 0 && Target)
+      RetReg = C166::returnRegister(*Target);
+  }
+  SmallVector<MCPhysReg, 4> Clobbered; // registers the mask must not keep
   SDValue StackPtr;
   for (unsigned I = 0, E = ArgLocs.size(); I != E; ++I) {
     const CCValAssign &VA = ArgLocs[I];
@@ -1007,6 +1066,17 @@ SDValue C166TargetLowering::LowerCall(TargetLowering::CallLoweringInfo &CLI,
       llvm_unreachable("unexpected argument location");
     }
 
+    if (MCPhysReg R = CLI.CB && Outs[VA.getValNo()].OrigArgIndex < CLI.CB->arg_size()
+                          ? attrPartRegister(CallAttrs,
+                                             Outs[VA.getValNo()].OrigArgIndex,
+                                             Outs[VA.getValNo()].PartOffset)
+                          : 0) {
+      if (Arg.getValueType() != MVT::i16)
+        Arg = DAG.getNode(ISD::ANY_EXTEND, DL, MVT::i16, Arg);
+      RegsToPass.push_back({R, Arg});
+      Clobbered.push_back(R); // the callee may use it up
+      continue;
+    }
     if (VA.isRegLoc()) {
       RegsToPass.push_back({VA.getLocReg(), Arg});
       continue;
@@ -1069,8 +1139,24 @@ SDValue C166TargetLowering::LowerCall(TargetLowering::CallLoweringInfo &CLI,
   for (auto &[Reg, Val] : RegsToPass)
     Ops.push_back(DAG.getRegister(Reg, Val.getValueType()));
   const TargetRegisterInfo *TRI = Subtarget.getRegisterInfo();
-  Ops.push_back(DAG.getRegisterMask(TRI->getCallPreservedMask(MF,
-                                                              CLI.CallConv)));
+  const uint32_t *Mask = TRI->getCallPreservedMask(MF, CLI.CallConv);
+  if (RetReg >= 0) {
+    Clobbered.push_back(gprNumber(RetReg));
+    if (RetReg < 15 && CLI.RetTy->getPrimitiveSizeInBits() > 16)
+      Clobbered.push_back(gprNumber(RetReg + 1));
+  }
+  if (!Clobbered.empty()) {
+    // A saved register an argument goes in or a result comes back in.
+    uint32_t *M = MF.allocateRegMask();
+    std::memcpy(M, Mask,
+                sizeof(uint32_t) *
+                    MachineOperand::getRegMaskSize(TRI->getNumRegs()));
+    for (MCPhysReg R : Clobbered)
+      for (MCRegAliasIterator A(R, TRI, true); A.isValid(); ++A)
+        M[*A / 32] &= ~(1u << (*A % 32));
+    Mask = M;
+  }
+  Ops.push_back(DAG.getRegisterMask(Mask));
   if (Glue.getNode())
     Ops.push_back(Glue);
 
@@ -1106,7 +1192,10 @@ SDValue C166TargetLowering::LowerCall(TargetLowering::CallLoweringInfo &CLI,
                       DAG.getVTList(MVT::i16, MVT::Other, MVT::Glue), Chain,
                       Glue);
     } else {
-      V = DAG.getCopyFromReg(Chain, DL, VA.getLocReg(), VA.getLocVT(), Glue);
+      MCPhysReg R = VA.getLocReg();
+      if (RetReg >= 0)
+        R = gprNumber(RetReg + (R == C166::R5 ? 1 : 0));
+      V = DAG.getCopyFromReg(Chain, DL, R, VA.getLocVT(), Glue);
     }
     Chain = V.getValue(1);
     Glue = V.getValue(2);
@@ -1241,9 +1330,10 @@ C166TargetLowering::LowerReturn(SDValue Chain, CallingConv::ID CallConv,
       RetOps.push_back(DAG.getRegister(C166::USR0, MVT::i16));
       continue;
     }
-    Chain = DAG.getCopyToReg(Chain, DL, VA.getLocReg(), Val, Glue);
+    MCPhysReg R = returnPartRegister(&MF.getFunction(), VA.getLocReg());
+    Chain = DAG.getCopyToReg(Chain, DL, R, Val, Glue);
     Glue = Chain.getValue(1);
-    RetOps.push_back(DAG.getRegister(VA.getLocReg(), VA.getLocVT()));
+    RetOps.push_back(DAG.getRegister(R, VA.getLocVT()));
   }
 
   // A function with a return block returns its address in R4, as TASKING
