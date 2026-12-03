@@ -2189,6 +2189,40 @@ C166TargetLowering::EmitInstrWithCustomInserter(MachineInstr &MI,
   MBB->addSuccessor(SinkMBB);
   FalseMBB->addSuccessor(SinkMBB);
 
+  // A lone select of a value and a constant: the constant in FalseMBB
+  // (the condition reversed if it is the true one), where its MOV goes as
+  // well, so that the value can be made in the result register and the
+  // constant only overwrites it there:
+  //   MOV R4, MDL / JMP cc_NV, sink / MOV R4, #0FFFFH
+  // rather than MOV R5, MDL / MOV R4, #0FFFFH / JMP cc_V / MOV R4, R5.
+  MachineRegisterInfo &MRI = MF->getRegInfo();
+  auto SingleConst = [&](Register R) -> MachineInstr * {
+    if (!R.isVirtual() || !MRI.hasOneNonDBGUse(R))
+      return nullptr;
+    MachineInstr *D = MRI.getVRegDef(R);
+    return D && D->getOpcode() == C166::MOVri && D->getParent() == MBB ? D
+                                                                      : nullptr;
+  };
+  MachineInstr *MoveConst = nullptr;
+  if (Group.size() == 1) {
+    MachineInstr *KT = SingleConst(MI.getOperand(1).getReg());
+    MachineInstr *KF = SingleConst(MI.getOperand(2).getReg());
+    bool CanReverse = HasCC || Opc == C166::SELECTjb || Opc == C166::SELECTjnb;
+    if (KT && !KF && CanReverse) {
+      if (HasCC)
+        MI.getOperand(NOps - 1).setImm(
+            C166CC::reverse(MI.getOperand(NOps - 1).getImm()));
+      else
+        BrOpc = BrOpc == C166::JBr ? C166::JNBr : C166::JBr;
+      Swapped.insert(&MI);
+      MoveConst = KT;
+    } else if (KF && !KT) {
+      MoveConst = KF;
+    }
+  }
+  if (MoveConst)
+    FalseMBB->splice(FalseMBB->end(), MBB, MoveConst->getIterator());
+
   MachineInstrBuilder Br = BuildMI(MBB, DL, TII.get(BrOpc));
   for (unsigned I = 3; I != NOps; ++I)
     Br.add(MI.getOperand(I));
