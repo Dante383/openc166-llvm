@@ -395,6 +395,8 @@ public:
       // A _Bool result decided by branches: their constants on each path,
       // before the conditions are cloned next to their branches.
       addPass(createC166BoolReturns());
+      // _putbit of a 0/1 value the paths decide: BSET and BCLR on them.
+      addPass(createC166PutBitPaths());
       // Volatile bit updates merged across paths back onto each path
       // (BSET/BCLR, no read-modify-write).
       addPass(createC166VolatileBits());

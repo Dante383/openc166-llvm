@@ -43,6 +43,15 @@ def C166setusr0b : SDNode<"C166ISD::SETUSR0B", SDTypeProfile<0, 2, [SDTCisVT<0, 
                           [SDNPHasChain, SDNPOptInGlue, SDNPOutGlue]>;
 def C166setusr0nb : SDNode<"C166ISD::SETUSR0NB", SDTypeProfile<0, 2, [SDTCisVT<0, i16>, SDTCisVT<1, i16>]>,
                            [SDNPHasChain, SDNPOptInGlue, SDNPOutGlue]>;
+// _putbit(value, word, n) (c166.h: a call of __c166_putbit): (address, n,
+// value); and with value bit m of a word (address, n, word, m), or that
+// bit's complement. Selected in C++ (C166DAGToDAG::selectPutBit).
+def C166putbit   : SDNode<"C166ISD::PUTBIT", SDTypeProfile<0, 3, [SDTCisVT<0, i16>, SDTCisVT<1, i16>, SDTCisVT<2, i16>]>,
+                          [SDNPHasChain]>;
+def C166putbitb  : SDNode<"C166ISD::PUTBITB", SDTypeProfile<0, 4, [SDTCisVT<0, i16>, SDTCisVT<1, i16>, SDTCisVT<2, i16>, SDTCisVT<3, i16>]>,
+                          [SDNPHasChain]>;
+def C166putbitnb : SDNode<"C166ISD::PUTBITNB", SDTypeProfile<0, 4, [SDTCisVT<0, i16>, SDTCisVT<1, i16>, SDTCisVT<2, i16>, SDTCisVT<3, i16>]>,
+                          [SDNPHasChain]>;
 def C166ret      : SDNode<"C166ISD::RET", SDTNone,
                           [SDNPHasChain, SDNPOptInGlue, SDNPVariadic]>;
 def C166Wrapper  : SDNode<"C166ISD::WRAPPER", SDT_C166Wrapper>;
@@ -1169,6 +1178,30 @@ def : Pat<(C166selectcc (i16 0), (i16 1), (and GPR:$r, singlebit:$m), 0, ccNE),
 }
 let AddedComplexity = 6 in
 def : Pat<(and (srl (not GPR:$x), imm4:$n), 1), (BITXN GPR:$x, imm:$n)>;
+
+// _putbit with a value that is not a constant: a bit of a word in memory
+// (BMOV d.n, s.m, folded from a load by C166InstrInfo::optimizeLoadInstr),
+// of a register (BMOV d.n, Rw.m), a whole 0/1 register (Rw.0), or the carry
+// of an unsigned compare (CMP a, b / BMOV d.n, C). As the inline BSET/BCLR
+// they replace, they order all memory accesses around them.
+let mayLoad = 1, mayStore = 1, hasSideEffects = 1, Defs = [PSW] in {
+def PUTBITr  : C166Inst<4, (outs), (ins absaddr:$d, imm16:$n, GPR:$rs),
+                        "BMOV\t$d.$n, $rs.0", []>;
+def PUTBITb  : C166Inst<4, (outs), (ins absaddr:$d, imm16:$n, GPR:$rs, imm16:$m),
+                        "BMOV\t$d.$n, $rs.$m", []>;
+def PUTBITNb : C166Inst<4, (outs), (ins absaddr:$d, imm16:$n, GPR:$rs, imm16:$m),
+                        "BMOVN\t$d.$n, $rs.$m", []>;
+def PUTBITa  : C166Inst<4, (outs), (ins absaddr:$d, imm16:$n, absaddr:$s, imm16:$m),
+                        "BMOV\t$d.$n, $s.$m", []>;
+def PUTBITNa : C166Inst<4, (outs), (ins absaddr:$d, imm16:$n, absaddr:$s, imm16:$m),
+                        "BMOVN\t$d.$n, $s.$m", []>;
+def BMOVaC   : C166Inst<4, (outs), (ins absaddr:$d, imm16:$n), "BMOV\t$d.$n, C", []>;
+def BMOVNaC  : C166Inst<4, (outs), (ins absaddr:$d, imm16:$n), "BMOVN\t$d.$n, C", []>;
+def BMOVaZ   : C166Inst<4, (outs), (ins absaddr:$d, imm16:$n), "BMOV\t$d.$n, Z", []>;
+def BMOVNaZ  : C166Inst<4, (outs), (ins absaddr:$d, imm16:$n), "BMOVN\t$d.$n, Z", []>;
+def PUTBITCMPrr : C166Pseudo<(outs), (ins absaddr:$d, imm16:$n, GPR:$a, GPR:$b, i16imm:$k), "", []>;
+def PUTBITCMPri : C166Pseudo<(outs), (ins absaddr:$d, imm16:$n, GPR:$a, imm16:$b, i16imm:$k), "", []>;
+}
 
 // A _Bool result that is an unsigned compare: CMP a, b / BMOV USR0, C
 // (BMOVN for the opposite; bit 0 of y +/- C is C for y = 0).

@@ -867,6 +867,8 @@ SDValue C166TargetLowering::LowerFormalArguments(
   return Chain;
 }
 
+static bool bitOfWord(SDValue V, SDValue &W, unsigned &Bit, bool &Inv);
+
 SDValue C166TargetLowering::LowerCall(TargetLowering::CallLoweringInfo &CLI,
                                       SmallVectorImpl<SDValue> &InVals) const {
   SelectionDAG &DAG = CLI.DAG;
@@ -900,6 +902,56 @@ SDValue C166TargetLowering::LowerCall(TargetLowering::CallLoweringInfo &CLI,
       InVals.push_back(Div.getValue(Name.ends_with("_r") ? 1 : 0));
     }
     return Chain;
+  }
+
+  // _putbit (c166.h) calls __c166_putbit(value, &word, n): no call, but
+  // one instruction on the bit (C166DAGToDAGISel::selectPutBit), BMOV from
+  // the bit of a word the value is.
+  if (const Function *Fn = CLI.CB ? CLI.CB->getCalledFunction() : nullptr;
+      Fn && Fn->getName() == "__c166_putbit" && OutVals.size() == 3) {
+    auto *N = dyn_cast<ConstantSDNode>(OutVals[2]);
+    if (!N || N->getZExtValue() > 15) {
+      DAG.getContext()->emitError("_putbit: the bit number must be a constant "
+                                  "0..15");
+      return Chain;
+    }
+    SDValue NB = DAG.getTargetConstant(N->getZExtValue(), DL, MVT::i16);
+    // The word's address from the IR, past casts (an SFR is in address
+    // space 4) and constant offsets.
+    SDValue Ptr = OutVals[1];
+    const DataLayout &TD = DAG.getDataLayout();
+    APInt Off(TD.getIndexTypeSizeInBits(CLI.CB->getArgOperand(1)->getType()),
+              0);
+    const Value *PV = CLI.CB->getArgOperand(1)->stripAndAccumulateConstantOffsets(
+        TD, Off, /*AllowNonInbounds=*/true);
+    while (auto *CE = dyn_cast<ConstantExpr>(PV)) {
+      if (CE->getOpcode() != Instruction::AddrSpaceCast &&
+          CE->getOpcode() != Instruction::BitCast)
+        break;
+      PV = CE->getOperand(0)->stripAndAccumulateConstantOffsets(TD, Off, true);
+    }
+    if (auto *GV = dyn_cast<GlobalValue>(PV))
+      Ptr = DAG.getNode(C166ISD::WRAPPER, DL, MVT::i16,
+                        DAG.getTargetGlobalAddress(GV, DL, MVT::i16,
+                                                   Off.getSExtValue()));
+    else if (auto *CE = dyn_cast<ConstantExpr>(PV);
+             CE && CE->getOpcode() == Instruction::IntToPtr &&
+             isa<ConstantInt>(CE->getOperand(0)))
+      Ptr = DAG.getConstant(
+          (cast<ConstantInt>(CE->getOperand(0))->getZExtValue() +
+           Off.getZExtValue()) & 0xFFFF,
+          DL, MVT::i16);
+    SDValue V = OutVals[0], W;
+    unsigned Bit;
+    bool Inv;
+    if (!isa<ConstantSDNode>(V) && bitOfWord(V, W, Bit, Inv)) {
+      if (W.getValueType() != MVT::i16)
+        W = DAG.getNode(ISD::ANY_EXTEND, DL, MVT::i16, W);
+      return DAG.getNode(Inv ? C166ISD::PUTBITNB : C166ISD::PUTBITB, DL,
+                         MVT::Other, Chain, Ptr, NB, W,
+                         DAG.getTargetConstant(Bit, DL, MVT::i16));
+    }
+    return DAG.getNode(C166ISD::PUTBIT, DL, MVT::Other, Chain, Ptr, NB, V);
   }
 
   SmallVector<CCValAssign, 16> ArgLocs;

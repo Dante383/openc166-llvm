@@ -23,6 +23,7 @@ add_llvm_target(C166CodeGen
   C166MDOperands.cpp
   C166EdgeMoves.cpp
   C166BoolReturns.cpp
+  C166PutBitPaths.cpp
   C166ConstantsAfterCalls.cpp
   C166VolatileBits.cpp
   C166FlagBranches.cpp
