@@ -1205,6 +1205,11 @@ def PUTBITNa : C166Inst<4, (outs), (ins absaddr:$d, imm16:$n, absaddr:$s, imm16:
 def BMOVaC   : C166Inst<4, (outs), (ins absaddr:$d, imm16:$n), "BMOV\t$d.$n, C", []>;
 def BMOVNaC  : C166Inst<4, (outs), (ins absaddr:$d, imm16:$n), "BMOVN\t$d.$n, C", []>;
 def BMOVaZ   : C166Inst<4, (outs), (ins absaddr:$d, imm16:$n), "BMOV\t$d.$n, Z", []>;
+// From a _Bool just returned in USR0 (C166FlagBranches).
+let Uses = [USR0] in {
+def BMOVaU   : C166Inst<4, (outs), (ins absaddr:$d, imm16:$n), "BMOV\t$d.$n, USR0", []>;
+def BMOVNaU  : C166Inst<4, (outs), (ins absaddr:$d, imm16:$n), "BMOVN\t$d.$n, USR0", []>;
+}
 def BMOVNaZ  : C166Inst<4, (outs), (ins absaddr:$d, imm16:$n), "BMOVN\t$d.$n, Z", []>;
 def PUTBITCMPrr : C166Pseudo<(outs), (ins absaddr:$d, imm16:$n, GPR:$a, GPR:$b, i16imm:$k), "", []>;
 def PUTBITCMPri : C166Pseudo<(outs), (ins absaddr:$d, imm16:$n, GPR:$a, imm16:$b, i16imm:$k), "", []>;
