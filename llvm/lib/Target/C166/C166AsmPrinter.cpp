@@ -57,6 +57,7 @@ class C166AsmPrinter : public AsmPrinter {
   /// The last instruction written changed CP (SCXT CP): the next may not
   /// use a GPR.
   bool CPChanged = false;
+  bool TailJumped = false; // the RETS after a CALLS emitted as JMPS
   /// How many of the _far/_huge accesses that follow the last EXTS/EXTP
   /// written it still covers.
   unsigned ExtCovered = 0;
@@ -1519,6 +1520,30 @@ void C166AsmPrinter::emitInstruction(const MachineInstr *MI) {
   CPChanged = MI->getOpcode() == C166::BANKIN;
   if (stepAbsorbed(MI))
     return;
+  // CALLS f directly before the RETS the function ends with: JMPS f, and f
+  // returns to this function's caller (a tail call; no frame to undo, since
+  // nothing is between them).
+  if (MI->getOpcode() == C166::RETS && TailJumped) {
+    TailJumped = false;
+    return;
+  }
+  TailJumped = false;
+  if (MI->getOpcode() == C166::CALLS &&
+      (MI->getOperand(0).isGlobal() || MI->getOperand(0).isSymbol())) {
+    auto Next = std::next(MI->getIterator());
+    while (Next != MI->getParent()->instr_end() && Next->isMetaInstruction())
+      ++Next;
+    if (Next != MI->getParent()->instr_end() &&
+        Next->getOpcode() == C166::RETS) {
+      MCInst Call, Jump;
+      lowerInstruction(MI, Call);
+      Jump.setOpcode(C166::JMPS);
+      Jump.addOperand(Call.getOperand(0));
+      EmitToStreamer(*OutStreamer, Jump);
+      TailJumped = true;
+      return;
+    }
+  }
   if (expandPseudo(MI))
     return;
   MCInst Inst;
