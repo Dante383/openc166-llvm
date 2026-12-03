@@ -122,6 +122,51 @@ static bool splitPhi(StoreInst *S, PHINode *P) {
   return true;
 }
 
+/// Whether V is x's value read before: a load of P, or a PHI of such.
+static bool readOf(Value *V, Value *P, SmallPtrSetImpl<PHINode *> &Seen) {
+  if (auto *L = dyn_cast<LoadInst>(V))
+    return L->getPointerOperand() == P && L->isSimple();
+  if (auto *Phi = dyn_cast<PHINode>(V)) {
+    if (!Seen.insert(Phi).second)
+      return true;
+    return all_of(Phi->incoming_values(),
+                  [&](Value *In) { return readOf(In, P, Seen); });
+  }
+  return false;
+}
+
+/// x = x + k with x's value a PHI of earlier reads of x (GVN reused them
+/// over the paths to here): x read again where it is updated, which is
+/// what the C does, so that selection makes the update in memory
+/// (B(f)++ at the end of a function: SUBB f, ONES, not the value kept in a
+/// register across the calls between and stored back).
+static bool rereadUpdate(StoreInst *S) {
+  auto *Op = dyn_cast<BinaryOperator>(S->getValueOperand());
+  if (!Op || !Op->hasOneUse() || Op->getParent() != S->getParent() ||
+      (Op->getOpcode() != Instruction::Add &&
+       Op->getOpcode() != Instruction::Sub) ||
+      !isa<ConstantInt>(Op->getOperand(1)))
+    return false;
+  auto *Phi = dyn_cast<PHINode>(Op->getOperand(0));
+  Value *P = S->getPointerOperand();
+  SmallPtrSet<PHINode *, 4> Seen;
+  if (!Phi || !Phi->hasOneUse() || !readOf(Phi, P, Seen) ||
+      Phi->getType() != S->getValueOperand()->getType())
+    return false;
+  // Nothing between the block's start and the store that writes memory
+  // (the PHI's value is x's there, as GVN found).
+  for (Instruction *I = &*Phi->getParent()->getFirstNonPHIIt(); I != S;
+       I = I->getNextNode())
+    if (I->mayWriteToMemory())
+      return false;
+  auto *L = new LoadInst(Phi->getType(), P, "reread", false, S->getAlign(),
+                         Op->getIterator());
+  Op->setOperand(0, L);
+  if (Phi->use_empty())
+    Phi->eraseFromParent();
+  return true;
+}
+
 bool C166DirectStores::runOnFunction(Function &F) {
   SmallVector<StoreInst *, 8> Stores;
   for (BasicBlock &BB : F)
@@ -130,6 +175,8 @@ bool C166DirectStores::runOnFunction(Function &F) {
         if (!S->isVolatile() && !S->isAtomic())
           Stores.push_back(S);
   bool Changed = false;
+  for (StoreInst *S : Stores)
+    Changed |= rereadUpdate(S);
   for (StoreInst *S : Stores) {
     Value *Ptr = S->getPointerOperand();
     if (auto *Sel = dyn_cast<SelectInst>(Ptr)) {
