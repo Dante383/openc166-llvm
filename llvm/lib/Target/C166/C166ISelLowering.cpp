@@ -1813,6 +1813,9 @@ SDValue C166TargetLowering::PerformDAGCombine(SDNode *N,
           if (U.getResNo() != 0)
             return false;
           unsigned UO = U.getUser()->getOpcode();
+          // (Or stored as a byte: the store needs no extension either.)
+          if (auto *St = dyn_cast<StoreSDNode>(U.getUser()))
+            return U.getOperandNo() == 1 && St->getMemoryVT() == MVT::i8;
           return (UO == C166ISD::BRCCB && U.getOperandNo() >= 1 &&
                   U.getOperandNo() <= 2) ||
                  (UO == C166ISD::SELECT_CCB && U.getOperandNo() >= 2 &&
@@ -1858,6 +1861,46 @@ SDValue C166TargetLowering::PerformDAGCombine(SDNode *N,
   }
   if (!PofV)
     return SDValue();
+  // The page from a linear address L:H itself (P = L:H >> 14, the page
+  // offset L & 3FFFH): the address is L:H again, EXTS H, [L] without the
+  // page made (EXTS takes bits 16-23 of the address from H's low byte).
+  // _mkfp((unsigned)lin & 0x3FFF, (unsigned)(lin >> 14)) in a loop over
+  // lin: ADD lo, #1 / ADDC hi, #0 / EXTS hi, #1 / MOVB RL1, [lo].
+  {
+    SDValue L, H;
+    if (Pag.getOpcode() == ISD::OR) {
+      for (unsigned I = 0; I != 2 && !L; ++I) {
+        SDValue A = Pag.getOperand(I), B = Pag.getOperand(1 - I);
+        if (A.getOpcode() == ISD::SRL && B.getOpcode() == ISD::SHL &&
+            isa<ConstantSDNode>(A.getOperand(1)) &&
+            isa<ConstantSDNode>(B.getOperand(1)) &&
+            A.getConstantOperandVal(1) == 14 && B.getConstantOperandVal(1) == 2) {
+          L = A.getOperand(0);
+          H = B.getOperand(0);
+        }
+      }
+    } else if ((Pag.getOpcode() == ISD::FSHR &&
+                isa<ConstantSDNode>(Pag.getOperand(2)) &&
+                Pag.getConstantOperandVal(2) == 14) ||
+               (Pag.getOpcode() == ISD::FSHL &&
+                isa<ConstantSDNode>(Pag.getOperand(2)) &&
+                Pag.getConstantOperandVal(2) == 2)) {
+      H = Pag.getOperand(0);
+      L = Pag.getOperand(1);
+    }
+    if (L && L == PofV) {
+      auto *M = cast<MemSDNode>(N);
+      SmallVector<SDValue, 5> Ops(N->ops());
+      Ops[First] = L;
+      Ops[First + 1] = H;
+      SDValue New = DAG.getMemIntrinsicNode(Opc, SDLoc(N), N->getVTList(), Ops,
+                                            M->getMemoryVT(),
+                                            M->getMemOperand());
+      if (Opc == C166ISD::FARST)
+        return New;
+      return DCI.CombineTo(N, New, New.getValue(1));
+    }
+  }
   // Only where nothing else needs the segment offset: it would be made
   // anyway, and P and O kept as well.
   if (!all_of(Off->users(), [](SDNode *U) {
