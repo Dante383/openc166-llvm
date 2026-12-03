@@ -25,6 +25,7 @@
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/PatternMatch.h"
 #include "llvm/Transforms/Scalar.h"
+#include "llvm/Transforms/Utils.h"
 #include "llvm/CodeGen/TargetLoweringObjectFileImpl.h"
 #include "llvm/CodeGen/TargetPassConfig.h"
 #include "llvm/MC/TargetRegistry.h"
@@ -403,6 +404,10 @@ public:
       // A store through a select of near addresses: a direct store on each
       // path (compiler issue 39).
       addPass(createC166DirectStores());
+      // Loads from fixed addresses out of loops whose stores scalar
+      // evolution keeps away from them.
+      addPass(createLoopSimplifyPass());
+      addPass(createC166InvariantLoads());
       addPass(createC166DivL());
       // 32-bit compares as compares of words before the selects on them
       // become branches.
