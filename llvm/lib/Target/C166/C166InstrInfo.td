@@ -628,6 +628,13 @@ foreach op = ["ADD", "SUB", "AND", "OR", "XOR"] in {
   def op#"Bmr" : C166Inst<4, (outs), (ins absaddr:$addr, GPRLlo:$rs),
                           op#"B\t$addr, $rs", []>;
 }
+// mem + 1 and mem - 1 in place, from the constant register ONES (0FFFFH;
+// its low byte 0FFH): SUB mem, ONES adds 1, ADD mem, ONES takes 1 away.
+// Made by C166DeadExtends' increment peephole.
+def SUBaO  : C166Inst<4, (outs), (ins absaddr:$addr), "SUB\t$addr, ONES", []>;
+def ADDaO  : C166Inst<4, (outs), (ins absaddr:$addr), "ADD\t$addr, ONES", []>;
+def SUBBaO : C166Inst<4, (outs), (ins absaddr:$addr), "SUBB\t$addr, ONES", []>;
+def ADDBaO : C166Inst<4, (outs), (ins absaddr:$addr), "ADDB\t$addr, ONES", []>;
 def BSETa  : C166Inst<2, (outs), (ins absaddr:$addr, imm16:$n),
                       "BSET\t$addr.$n", []>;
 def BCLRa  : C166Inst<2, (outs), (ins absaddr:$addr, imm16:$n),

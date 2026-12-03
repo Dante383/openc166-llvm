@@ -25,6 +25,8 @@
 #include "C166RegisterInfo.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/CodeGen/MachineFunctionPass.h"
+#include "llvm/CodeGen/MachineInstrBuilder.h"
+#include "llvm/CodeGen/TargetInstrInfo.h"
 #include "llvm/CodeGen/TargetRegisterInfo.h"
 
 using namespace llvm;
@@ -143,11 +145,109 @@ static bool highRead(MachineBasicBlock &MBB, MachineBasicBlock::iterator I,
   return false;
 }
 
+/// A word or byte read from x, plus or minus 1, stored back to x with
+/// nothing reading the register after: SUB x, ONES (x + 1) or ADD x, ONES
+/// (x - 1), SUBB/ADDB for a byte; the read goes too where nothing else
+/// read it:
+///   MOVBZ R4, x / CMP R4, #4 / ... / ADD R4, #1 / MOVB x, RL4
+///   -> MOVBZ R4, x / CMP R4, #4 / ... / SUBB x, ONES
+static bool memIncrements(MachineFunction &MF, const TargetRegisterInfo *TRI) {
+  const TargetInstrInfo *TII = MF.getSubtarget().getInstrInfo();
+  bool Changed = false;
+  // (Collected first: a rewrite erases the store after the ADD.)
+  SmallVector<MachineInstr *, 16> Adds;
+  for (MachineBasicBlock &MBB : MF)
+    for (MachineInstr &MI : MBB)
+      if ((MI.getOpcode() == C166::ADDri || MI.getOpcode() == C166::SUBri) &&
+          MI.getOperand(2).isImm())
+        Adds.push_back(&MI);
+  for (MachineInstr *AI : Adds) {
+      MachineInstr &MI = *AI;
+      MachineBasicBlock &MBB = *MI.getParent();
+      unsigned Opc = MI.getOpcode();
+      int64_t K = MI.getOperand(2).getImm() & 0xFFFF;
+      if (K != 1 && K != 0xFFFF)
+        continue;
+      bool Plus = (Opc == C166::ADDri) == (K == 1);
+      int PSW = MI.findRegisterDefOperandIdx(C166::PSW, TRI);
+      if (PSW < 0 || !MI.getOperand(PSW).isDead())
+        continue;
+      Register R = MI.getOperand(0).getReg();
+      // The store right after, of R (or its low byte), R dead there.
+      MachineInstr *St = MI.getNextNode();
+      while (St && St->isDebugInstr())
+        St = St->getNextNode();
+      if (!St || (St->getOpcode() != C166::MOVar && St->getOpcode() != C166::MOVBar))
+        continue;
+      bool Byte = St->getOpcode() == C166::MOVBar;
+      const MachineOperand &SV = St->getOperand(1);
+      if (!SV.isReg() || !SV.isKill() ||
+          (SV.getReg() != R && SV.getReg() != TRI->getSubReg(R, sub_lo)))
+        continue;
+      int SPSW = St->findRegisterDefOperandIdx(C166::PSW, TRI);
+      if (SPSW >= 0 && !St->getOperand(SPSW).isDead())
+        continue;
+      // R's value: a read of the same address earlier in the block, with no
+      // write of R or of memory between.
+      MachineInstr *Ld = nullptr;
+      bool Reads = false; // R read between the load and the ADD
+      MachineBasicBlock *In = &MBB;
+      MachineInstr *Next = MI.getPrevNode();
+      for (;;) {
+        // On into the one predecessor (the read before the compare that
+        // branched here; its branch may read R, so the read is kept).
+        if (!Next) {
+          if (In->pred_size() != 1 || *In->pred_begin() == In ||
+              (*In->pred_begin())->empty())
+            break;
+          In = *In->pred_begin();
+          Next = &In->back();
+          Reads = true;
+        }
+        MachineInstr *P = Next;
+        Next = P->getPrevNode();
+        if (P->isDebugInstr())
+          continue;
+        if (P->modifiesRegister(R, TRI)) {
+          unsigned LO = P->getOpcode();
+          bool IsLoad = Byte ? (LO == C166::MOVBZra || LO == C166::MOVBSra ||
+                                LO == C166::MOVBra)
+                             : LO == C166::MOVra;
+          if (IsLoad && P->getOperand(1).isIdenticalTo(St->getOperand(0)) &&
+              !P->hasOrderedMemoryRef() && !St->hasOrderedMemoryRef())
+            Ld = P;
+          break;
+        }
+        if (P->mayStore() || P->isCall() || P->hasUnmodeledSideEffects())
+          break;
+        if (P->readsRegister(R, TRI))
+          Reads = true;
+      }
+      if (!Ld)
+        continue;
+      unsigned NewOpc = Byte ? (Plus ? C166::SUBBaO : C166::ADDBaO)
+                             : (Plus ? C166::SUBaO : C166::ADDaO);
+      MachineInstr *New =
+          BuildMI(MBB, *St, St->getDebugLoc(), TII->get(NewOpc))
+              .add(St->getOperand(0))
+              .cloneMemRefs(*St);
+      New->addRegisterDead(C166::PSW, TRI);
+      St->eraseFromParent();
+      MI.eraseFromParent();
+      // The read, if nothing else used it (and its flags are dead).
+      int LPSW = Ld->findRegisterDefOperandIdx(C166::PSW, TRI);
+      if (!Reads && (LPSW < 0 || Ld->getOperand(LPSW).isDead()))
+        Ld->eraseFromParent();
+      Changed = true;
+    }
+  return Changed;
+}
+
 bool C166DeadExtends::runOnMachineFunction(MachineFunction &MF) {
   if (!MF.getRegInfo().tracksLiveness())
     return false;
   const TargetRegisterInfo *TRI = MF.getSubtarget().getRegisterInfo();
-  bool Changed = false;
+  bool Changed = memIncrements(MF, TRI);
   for (MachineBasicBlock &MBB : MF)
     for (MachineInstr &MI : make_early_inc_range(MBB)) {
       if (MI.getOpcode() != C166::MOVBZ && MI.getOpcode() != C166::MOVBS)
