@@ -630,6 +630,10 @@ C166AsmPrinter::flagsAlreadySet(const MachineInstr *MI) const {
         Prev->getOperand(Prev->getOperand(1).isDead() ? 0 : 1);
     return !Last.isDead() && Last.getReg() == R ? CC : std::nullopt;
   }
+  // MOV mem, R sets Z and N from R too (the value it moves).
+  if (Prev->getOpcode() == C166::MOVar && Prev->getOperand(1).isReg() &&
+      Prev->getOperand(1).getReg() == R)
+    return CC;
   if (Prev->getNumExplicitDefs() != 1 || !Prev->getOperand(0).isReg() ||
       Prev->getOperand(0).getReg() != R || Prev->getOperand(0).isDead())
     return std::nullopt;

@@ -277,6 +277,19 @@ bool C166DAGToDAGISel::tryRMW(StoreSDNode *St) {
         }
       }
     }
+    // x + 1, x - 1 (x - 0FFFFH): SUB x, ONES and ADD x, ONES, with no
+    // register for the 1 (SUBB/ADDB on a byte, ONES' low byte 0FFH).
+    if (!NewOpc && (Opc == ISD::ADD || Opc == ISD::SUB))
+      if (auto *C = dyn_cast<ConstantSDNode>(Other)) {
+        uint16_t Width = Byte ? 0xFF : 0xFFFF;
+        uint16_t V = C->getZExtValue() & Width;
+        if (Opc == ISD::SUB)
+          V = (0 - V) & Width;
+        if (V == 1)
+          NewOpc = Byte ? C166::SUBBaO : C166::SUBaO;
+        else if (V == Width)
+          NewOpc = Byte ? C166::ADDBaO : C166::ADDaO;
+      }
     if (!NewOpc) {
       static const unsigned Word[] = {C166::ADDmr, C166::SUBmr, C166::ANDmr,
                                       C166::ORmr, C166::XORmr};
