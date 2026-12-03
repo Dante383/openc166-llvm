@@ -479,6 +479,10 @@ bool C166FoldLoads::byteCompares(MachineFunction &MF) {
     default:
       continue;
     }
+    // The predecessor's branch a CMPB (not a JMP or an indirect jump, whose
+    // operands are others).
+    if (PT->getOpcode() != C166::BRCCBrr && PT->getOpcode() != C166::BRCCBri)
+      continue;
     const MachineOperand &A = T->getOperand(0), &Bo = T->getOperand(1);
     const MachineOperand &PA = PT->getOperand(0), &PB = PT->getOperand(1);
     if (!A.isReg() || A.getSubReg() || !PA.isReg() || PA.getSubReg())

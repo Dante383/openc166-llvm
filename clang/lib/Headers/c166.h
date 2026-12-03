@@ -122,9 +122,12 @@ _mod32(long __x, int __y) {
    (_putbit(_getbit(w, 3), x, 5): BMOV x.5, w.3) or from the carry of an
    unsigned compare, BMOV from bit 0 of the value otherwise. Like the
    inline BSET/BCLR it replaces, it orders the memory accesses around it
-   (a call of a function nothing is known of). */
-void __c166_putbit(int __value, volatile void *__operand,
-                   unsigned int __bitoffset);
+   (a call of a function nothing is known of). nomerge: two calls with
+   other bits or words are not made one, whose operands would not be
+   constants. */
+__attribute__((nomerge)) void __c166_putbit(int __value,
+                                            volatile void *__operand,
+                                            unsigned int __bitoffset);
 #define _putbit(value, operand, bitoffset)                                     \
   __c166_putbit((value) ? 1 : 0, (volatile void *)&(operand), (bitoffset))
 
