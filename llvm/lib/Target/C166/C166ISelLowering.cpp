@@ -1411,13 +1411,18 @@ static SDValue namedFarVariable(SDValue Off, SDValue Seg, SelectionDAG &DAG,
 }
 
 /// A far address plus a few bytes, for the second word or byte of an
-/// access. Objects stay inside a 64 KB segment but in the huge model, so
-/// only there the carry goes into the segment.
+/// access. _far and _shuge objects, and unqualified ones outside the huge
+/// model, stay inside a 64 KB segment; a _huge object may cross one (and
+/// any object in the huge model), so there the carry goes into the
+/// segment: a 32-bit value at 0x3FFFE has its high word at 0x40000.
+static bool farCarries(const MemSDNode *N, SelectionDAG &DAG) {
+  return C166::hugeModel(DAG.getTarget()) || N->getAddressSpace() == 2;
+}
 static std::pair<SDValue, SDValue> farPlus(std::pair<SDValue, SDValue> A,
                                            int64_t N, SelectionDAG &DAG,
-                                           const SDLoc &DL) {
+                                           const SDLoc &DL, bool Carry) {
   SDValue C = DAG.getConstant(N, DL, MVT::i16);
-  if (!C166::hugeModel(DAG.getTarget()))
+  if (!Carry)
     return {DAG.getNode(ISD::ADD, DL, MVT::i16, A.first, C), A.second};
   SDValue R =
       DAG.getNode(C166ISD::ADD32, DL, DAG.getVTList(MVT::i16, MVT::i16),
@@ -1449,7 +1454,8 @@ SDValue C166TargetLowering::lowerFarLoad(LoadSDNode *LD, SelectionDAG &DAG,
         C166ISD::FARLD, DL, DAG.getVTList(MVT::i16, MVT::Other),
         {LD->getChain(), A.first, A.second, M}, AccVT, MMO);
   };
-  auto Plus = [&](Addr A, int64_t N) { return farPlus(A, N, DAG, DL); };
+  const bool Carry = farCarries(LD, DAG);
+  auto Plus = [&](Addr A, int64_t N) { return farPlus(A, N, DAG, DL, Carry); };
   // A word, as two bytes where it may be at an odd address (LLVM splits
   // such near accesses itself, but far ones are made here, before that).
   bool Unaligned = LD->getAlign() < Align(2);
@@ -1516,7 +1522,8 @@ SDValue C166TargetLowering::lowerFarStore(StoreSDNode *ST,
         C166ISD::FARST, DL, DAG.getVTList(MVT::Other),
         {ST->getChain(), V, A.first, A.second, M}, AccVT, MMO);
   };
-  auto Plus = [&](Addr A, int64_t N) { return farPlus(A, N, DAG, DL); };
+  const bool Carry = farCarries(ST, DAG);
+  auto Plus = [&](Addr A, int64_t N) { return farPlus(A, N, DAG, DL, Carry); };
   Addr Base{Off, Seg};
   // A word, as two bytes where it may be at an odd address.
   bool Unaligned = ST->getAlign() < Align(2);
