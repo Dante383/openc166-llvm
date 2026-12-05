@@ -131,9 +131,10 @@ __attribute__((nomerge)) void __c166_putbit(int __value,
 #define _putbit(value, operand, bitoffset)                                     \
   __c166_putbit((value) ? 1 : 0, (volatile void *)&(operand), (bitoffset))
 
-/* operand = (operand & ~mask) | (value & mask), in one go per byte. */
+/* operand = (operand & ~mask) | (value & mask), in one go per byte. %E0:
+   EXTR #1 before each for an extended SFR (_esfr). */
 #define _bfld(operand, mask, value)                                            \
-  __asm__ volatile("BFLDL %0, #%1, #%2\n\tBFLDH %0, #%3, #%4" ::"i"(           \
+  __asm__ volatile("%E0BFLDL %0, #%1, #%2\n\t%E0BFLDH %0, #%3, #%4" ::"i"(     \
                        &(operand)),                                            \
                    "i"((mask)&0xFF), "i"((value)&0xFF),                        \
                    "i"(((mask) >> 8) & 0xFF), "i"(((value) >> 8) & 0xFF)       \
@@ -144,7 +145,7 @@ __attribute__((nomerge)) void __c166_putbit(int __value,
 #define _testclear(semaphore)                                                  \
   ({                                                                           \
     unsigned int __r;                                                          \
-    __asm__ volatile("MOV %0, #1\n\tJBC %1, ?TC%=\n\tMOV %0, #0\n?TC%=:"        \
+    __asm__ volatile("MOV %0, #1\n\t%E1JBC %1, ?TC%=\n\tMOV %0, #0\n?TC%=:"    \
                      : "=&r"(__r)                                              \
                      : "i"(&(semaphore))                                       \
                      : "memory");                                              \
@@ -154,7 +155,7 @@ __attribute__((nomerge)) void __c166_putbit(int __value,
 #define _testset(semaphore)                                                    \
   ({                                                                           \
     unsigned int __r;                                                          \
-    __asm__ volatile("MOV %0, #0\n\tJNBS %1, ?TS%=\n\tMOV %0, #1\n?TS%=:"       \
+    __asm__ volatile("MOV %0, #0\n\t%E1JNBS %1, ?TS%=\n\tMOV %0, #1\n?TS%=:"   \
                      : "=&r"(__r)                                              \
                      : "i"(&(semaphore))                                       \
                      : "memory");                                              \

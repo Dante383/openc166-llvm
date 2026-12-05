@@ -694,6 +694,9 @@ foreach sp = ["h", "f"] in {
 def EXTSr : C166Inst<2, (outs), (ins GPR:$seg, imm16:$n), "EXTS\t$seg, #$n", []>;
 def EXTSi : C166Inst<4, (outs), (ins absaddr:$seg, imm16:$n), "EXTS\t#$seg, #$n", []>;
 def EXTPi : C166Inst<4, (outs), (ins absaddr:$pag, imm16:$n), "EXTP\t#$pag, #$n", []>;
+// The next n instructions' short (reg, bitoff) operands in the extended SFR
+// area (an _esfr's BSET, JB).
+def EXTRi : C166Inst<2, (outs), (ins imm16:$n), "EXTR\t#$n", []>;
 let Defs = [PSW] in {
 let mayLoad = 1 in
 foreach sp = ["h", "f"] in {

@@ -61,6 +61,9 @@ class C166AsmPrinter : public AsmPrinter {
   /// How many of the _far/_huge accesses that follow the last EXTS/EXTP
   /// written it still covers.
   unsigned ExtCovered = 0;
+  /// How many of the extended SFR accesses that follow the last EXTR
+  /// written it still covers.
+  unsigned ExtrCovered = 0;
   /// The source position of the last line marker written.
   const DIFile *MarkerFile = nullptr;
   unsigned MarkerLine = 0;
@@ -91,6 +94,7 @@ public:
 private:
   MCSymbol *symbolFor(const GlobalValue *GV);
   void emitFarExt(const MachineInstr *MI);
+  void emitExtr(const MachineInstr *MI);
   MCOperand lowerOperand(const MachineOperand &MO);
   bool isNearData(const GlobalValue *GV) const;
   // Lowering the operands of a bit instruction (BSET, JB, ...).
@@ -178,9 +182,18 @@ MCSymbol *C166AsmPrinter::symbolFor(const GlobalValue *GV) {
 // Operands of inline assembly: %0 prints a register, a number or a
 // symbol (with "i"(&var), the A166 name of var). %S0 prints a source
 // operand for MOV reg, ...: a register, ZEROS for 0, ONES for 0FFFFH, or
-// #n for another constant (for "ri" operands).
+// #n for another constant (for "ri" operands). %E0 prints "EXTR #1" and a
+// new line when the operand is an extended SFR (an _esfr, or an address in
+// F000H-F1FFH), nothing otherwise: c166.h's "%E0BFLDL %0, ..." reaches it.
 bool C166AsmPrinter::PrintAsmOperand(const MachineInstr *MI, unsigned OpNo,
                                      const char *ExtraCode, raw_ostream &OS) {
+  if (ExtraCode && ExtraCode[0] == 'E' && !ExtraCode[1]) {
+    const MachineOperand &MO = MI->getOperand(OpNo);
+    if ((MO.isGlobal() && C166::isExtended(MO.getGlobal())) ||
+        (MO.isImm() && C166::isExtended(MO.getImm() & 0xFFFF)))
+      OS << "EXTR\t#1\n\t";
+    return false;
+  }
   if (ExtraCode && ExtraCode[0] == 'S' && !ExtraCode[1] &&
       MI->getOperand(OpNo).isImm()) {
     int64_t V = MI->getOperand(OpNo).getImm() & 0xFFFF;
@@ -312,6 +325,17 @@ void C166AsmPrinter::lowerInstruction(const MachineInstr *MI, MCInst &Inst) {
   case C166::JNBa:
   case C166::SETUSR0a:
   case C166::SETUSR0Na:
+  case C166::PUTBITr:
+  case C166::PUTBITb:
+  case C166::PUTBITNb:
+  case C166::PUTBITa:
+  case C166::PUTBITNa:
+  case C166::BMOVaC:
+  case C166::BMOVNaC:
+  case C166::BMOVaZ:
+  case C166::BMOVNaZ:
+  case C166::BMOVaU:
+  case C166::BMOVNaU:
     BitOperand = true;
     break;
   default:
@@ -983,6 +1007,90 @@ void C166AsmPrinter::emitFarExt(const MachineInstr *MI) {
        {MCOperand::createReg(A.Seg), MCOperand::createImm(N)});
 }
 
+namespace {
+/// How an instruction names memory in a short (reg or bitoff) operand,
+/// which reaches the extended SFR area only under EXTR.
+enum class Short {
+  None,   // none, or only through 16-bit mem operands
+  One,    // one: EXTR before it
+  Two,    // a bit of it and a PSW or other SFR bit (BMOV x.n, C): EXTR
+          // would move the other one too, so it is never made for one
+};
+/// The operands of MI that are short, and whether it is a two-bit form.
+Short shortOperands(const MachineInstr &MI, SmallVectorImpl<unsigned> &Ops) {
+  switch (MI.getOpcode()) {
+  case C166::BSET: case C166::BCLR: case C166::BMOVbr: case C166::JBb:
+  case C166::JNBb:
+  case C166::BSETa: case C166::BCLRa: case C166::BMOVNa: case C166::JBa:
+  case C166::JNBa:
+  // MOV mem, ZEROS: A166 makes the mem operand the reg one (MOV reg, mem).
+  case C166::MOVaZ: case C166::MOVaO: case C166::MOVBaZ: case C166::MOVBaO:
+  case C166::SUBaO: case C166::ADDaO: case C166::SUBBaO: case C166::ADDBaO:
+  case C166::PUTBITr: case C166::PUTBITb: case C166::PUTBITNb:
+    Ops.push_back(0);
+    return Short::One;
+  case C166::BMOVrb: case C166::BITLD:
+    Ops.push_back(1);
+    return Short::One;
+  case C166::SETUSR0a: case C166::SETUSR0Na:
+  case C166::BMOVaC: case C166::BMOVNaC: case C166::BMOVaZ:
+  case C166::BMOVNaZ: case C166::BMOVaU: case C166::BMOVNaU:
+  case C166::PUTBITCMPrr: case C166::PUTBITCMPri:
+    Ops.push_back(0);
+    return Short::Two;
+  case C166::PUTBITa: case C166::PUTBITNa:
+    Ops.push_back(0);
+    Ops.push_back(2);
+    return Short::Two;
+  default:
+    return Short::None;
+  }
+}
+
+bool extendedOperand(const MachineOperand &MO) {
+  return (MO.isGlobal() && C166::isExtended(MO.getGlobal())) ||
+         (MO.isImm() && C166::isExtended(MO.getImm() & 0xFFFF));
+}
+
+/// How many instructions MI prints that EXTR must cover (BITLD: MOV and
+/// BMOV), or 0 when it names no extended SFR in a short operand.
+unsigned extrCount(const MachineInstr &MI) {
+  SmallVector<unsigned, 2> Ops;
+  Short S = shortOperands(MI, Ops);
+  if (S == Short::None ||
+      none_of(Ops, [&](unsigned I) { return extendedOperand(MI.getOperand(I)); }))
+    return 0;
+  if (S == Short::Two)
+    report_fatal_error("C166: an extended SFR bit with another SFR bit in "
+                       "one instruction");
+  return MI.getOpcode() == C166::BITLD ? 2 : 1;
+}
+} // namespace
+
+/// EXTR #n before an access to an extended SFR in a short operand, unless
+/// an earlier one covers it. It covers the accesses right after it, up to
+/// the fourth instruction, a jump only as the last.
+void C166AsmPrinter::emitExtr(const MachineInstr *MI) {
+  if (ExtrCovered) {
+    --ExtrCovered;
+    return;
+  }
+  unsigned N = extrCount(*MI);
+  const MachineInstr *Prev = MI;
+  for (const MachineInstr *Next = MI->getNextNode(); Next && !Prev->isBranch();
+       Next = Next->getNextNode()) {
+    if (Next->isMetaInstruction())
+      continue;
+    unsigned K = extrCount(*Next);
+    if (!K || N + K > 4)
+      break;
+    N += K;
+    ++ExtrCovered;
+    Prev = Next;
+  }
+  emit(C166::EXTRi, {MCOperand::createImm(N)});
+}
+
 bool C166AsmPrinter::expandPseudo(const MachineInstr *MI) {
   auto Op = [&](unsigned I) { return lowerOperand(MI->getOperand(I)); };
   switch (MI->getOpcode()) {
@@ -1232,12 +1340,16 @@ bool C166AsmPrinter::expandPseudo(const MachineInstr *MI) {
     else
       emit(C166::CMPri,
            {Op(2), MCOperand::createImm(MI->getOperand(3).getImm() & 0xFFFF)});
+    // The word by its address (_bw.6), as lowerInstruction names it.
+    BitOperand = true;
+    MCOperand D = Op(0);
+    BitOperand = false;
     if (MI->getOperand(4).getImm() & 2)
       emit(MI->getOperand(4).getImm() & 1 ? C166::BMOVNaZ : C166::BMOVaZ,
-           {Op(0), Op(1)});
+           {D, Op(1)});
     else
       emit(MI->getOperand(4).getImm() & 1 ? C166::BMOVNaC : C166::BMOVaC,
-           {Op(0), Op(1)});
+           {D, Op(1)});
     return true;
   }
   case C166::SETUSR0CMPrr:
@@ -1544,6 +1656,8 @@ void C166AsmPrinter::emitInstruction(const MachineInstr *MI) {
       return;
     }
   }
+  if (extrCount(*MI))
+    emitExtr(MI);
   if (expandPseudo(MI))
     return;
   MCInst Inst;

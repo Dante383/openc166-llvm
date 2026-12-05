@@ -479,6 +479,16 @@ MachineInstr *C166InstrInfo::optimizeLoadInstr(MachineInstr &MI,
     return nullptr;
   }
 
+  // BMOV USR0, x.n and BMOV d.n, x.n name two bits: neither may be an
+  // extended SFR's (EXTR would move both), JB/JNB only one.
+  auto Extended = [](const MachineOperand &O) {
+    return (O.isGlobal() && C166::isExtended(O.getGlobal())) ||
+           (O.isImm() && C166::isExtended(O.getImm() & 0xFFFF));
+  };
+  if (Opc != C166::JBr && Opc != C166::JNBr &&
+      (Extended(Addr) || (PutBit && Extended(MI.getOperand(0)))))
+    return nullptr;
+
   // Nothing between that may write memory, or a volatile read (the read
   // moves past the loads between).
   for (auto I = std::next(DefMI->getIterator()); &*I != &MI; ++I)

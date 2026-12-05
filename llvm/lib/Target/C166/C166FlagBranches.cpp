@@ -26,6 +26,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "C166.h"
+#include "C166Globals.h"
 #include "C166InstrInfo.h"
 #include "C166Subtarget.h"
 #include "MCTargetDesc/C166CondCode.h"
@@ -355,6 +356,12 @@ static bool usr0PutBit(MachineInstr &PB, MachineRegisterInfo &MRI,
   }
   if (!Get || Get->getOpcode() != C166::GETUSR0 ||
       Get->getParent() != PB.getParent())
+    return false;
+  // BMOV x.n, USR0 names two bits: not for an extended SFR's (EXTR would
+  // move USR0 too).
+  const MachineOperand &D = PB.getOperand(0);
+  if ((D.isGlobal() && C166::isExtended(D.getGlobal())) ||
+      (D.isImm() && C166::isExtended(D.getImm() & 0xFFFF)))
     return false;
   for (auto I = std::next(Get->getIterator()); &*I != &PB; ++I)
     if (I->isCall() || I->isInlineAsm() ||

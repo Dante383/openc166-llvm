@@ -163,6 +163,15 @@ static bool flagOfCompare(SDValue V, SDValue *A = nullptr, SDValue *B = nullptr,
   return true;
 }
 
+/// Whether a word operand (a global or an address) is an extended SFR.
+static bool extendedWord(SDValue Op) {
+  if (auto *GA = dyn_cast<GlobalAddressSDNode>(Op))
+    return C166::isExtended(GA->getGlobal());
+  if (auto *C = dyn_cast<ConstantSDNode>(Op))
+    return C166::isExtended(C->getZExtValue() & 0xFFFF);
+  return false;
+}
+
 /// _putbit(value, word, n): BSET/BCLR word.n for a constant, BMOV word.n
 /// from the bit of a word or register the value is (BMOVN for its
 /// complement), from C after a CMP for an unsigned compare, or from bit 0
@@ -191,8 +200,10 @@ void C166DAGToDAGISel::selectPutBit(SDNode *N) {
     Ops.push_back(N->getOperand(4));
   } else if (auto *K = dyn_cast<ConstantSDNode>(N->getOperand(3))) {
     Opc = K->getZExtValue() & 1 ? C166::BSETa : C166::BCLRa;
-  } else if (SDValue V = N->getOperand(3); flagOfCompare(V)) {
-    // CMP a, b, then C or Z (K & 2) or its complement (K & 1).
+  } else if (SDValue V = N->getOperand(3);
+             flagOfCompare(V) && !extendedWord(WordOp)) {
+    // CMP a, b, then C or Z (K & 2) or its complement (K & 1). Not into an
+    // extended SFR: BMOV x.n, C under EXTR would read C in that area too.
     SDValue A, B;
     unsigned K;
     flagOfCompare(V, &A, &B, &K);

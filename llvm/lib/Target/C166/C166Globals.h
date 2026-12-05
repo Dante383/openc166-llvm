@@ -35,17 +35,19 @@ inline StringRef sectionOf(const GlobalValue *GV) {
 }
 
 /// _sfr, _esfr, _xsfr: a register used by its A166 name. The register
-/// header marks the bit-addressable ones (.c166.sfrba).
+/// header marks the bit-addressable ones (.c166.sfrba, .c166.esfrba).
 inline bool isSFR(const GlobalValue *GV) {
   StringRef Sec = sectionOf(GV);
-  return Sec == ".c166.sfr" || Sec == ".c166.sfrba";
+  return Sec == ".c166.sfr" || Sec == ".c166.sfrba" || Sec == ".c166.esfr" ||
+         Sec == ".c166.esfrba";
 }
 
 /// A word whose bits BSET, BCLR and BMOVN can address: a bit-addressable
 /// SFR or a _bitword variable.
 inline bool isBitAddressable(const GlobalValue *GV) {
   StringRef Sec = sectionOf(GV);
-  return Sec == ".c166.sfrba" || Sec == ".c166.bitword";
+  return Sec == ".c166.sfrba" || Sec == ".c166.esfrba" ||
+         Sec == ".c166.bitword";
 }
 
 /// The same for a fixed address: the bit-addressable RAM and the
@@ -57,10 +59,33 @@ inline bool isBitAddressable(uint64_t A) {
 
 /// _sfrbit, or a bit from _atbit(): used by its A166 name (IEN, P2.3).
 inline bool isBit(const GlobalValue *GV) {
-  if (sectionOf(GV) == ".c166.bit")
+  StringRef Sec = sectionOf(GV);
+  if (Sec == ".c166.bit" || Sec == ".c166.ebit")
     return true;
   StringRef Name = GV->getName();
   return Name.starts_with("\1") && Name.contains('.');
+}
+
+/// An address in the extended SFR area (F000H-F1FFH). Its short forms (8-bit
+/// reg and bitoff operands: BSET, JB, MOV reg, mem) reach it only under an
+/// EXTR prefix; without one they name the SFR at FE00H-FFFFH instead.
+inline bool isExtended(uint64_t A) { return A >= 0xF000 && A < 0xF200; }
+
+/// An _esfr, a bit-addressable one (.c166.esfrba), an _esfrbit, or a bit
+/// from _atbit() of one (XP1IC.6).
+inline bool isExtended(const GlobalValue *GV) {
+  StringRef Sec = sectionOf(GV);
+  if (Sec == ".c166.esfr" || Sec == ".c166.esfrba" || Sec == ".c166.ebit")
+    return true;
+  StringRef Name = GV->getName();
+  if (!Name.consume_front("\1") || !Name.contains('.'))
+    return false;
+  const Module *M = GV->getParent();
+  const GlobalValue *Base = M ? M->getNamedValue(Name.split('.').first) : nullptr;
+  if (!Base)
+    return false;
+  Sec = sectionOf(Base);
+  return Sec == ".c166.esfr" || Sec == ".c166.esfrba";
 }
 
 /// _bitword: a word in the bit-addressable RAM.
