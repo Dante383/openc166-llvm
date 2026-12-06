@@ -1121,9 +1121,11 @@ SDValue C166TargetLowering::LowerCall(TargetLowering::CallLoweringInfo &CLI,
 
   // Far code: CALLS to functions that return with RETS, CALL to near ones
   // (see isNearFunction). A call through a far pointer goes through
-  // __c166_icall (PUSH R5, PUSH R4, RETS) with the pointer in R4:R5.
+  // __c166_icall (PUSH R5, PUSH R4, RETS) with the pointer in R4:R5, unless
+  // it is a constant.
   bool FarCode = C166::farCodeModel(*MF.getFunction().getParent());
   bool Far = FarCode;
+  SDValue CalleeSeg;
   if (auto *G = dyn_cast<GlobalAddressSDNode>(Callee)) {
     if (auto *F = dyn_cast<Function>(G->getGlobal()))
       Far = !C166::isNearFunction(*F);
@@ -1131,6 +1133,14 @@ SDValue C166TargetLowering::LowerCall(TargetLowering::CallLoweringInfo &CLI,
                                         G->getOffset());
   } else if (auto *S = dyn_cast<ExternalSymbolSDNode>(Callee)) {
     Callee = DAG.getTargetExternalSymbol(S->getSymbol(), MVT::i16);
+  } else if (auto *C = dyn_cast<ConstantSDNode>(Callee);
+             C && C->getZExtValue() <= (FarCode ? 0xFFFFFFu : 0xFFFFu)) {
+    // A function at a fixed address: CALLS seg, off (CALLA in near code),
+    // with the segment as the operand after the offset (C166ISelDAGToDAG).
+    uint64_t A = C->getZExtValue();
+    Callee = DAG.getTargetConstant(A & 0xFFFF, DL, MVT::i16);
+    if (FarCode)
+      CalleeSeg = DAG.getTargetConstant(A >> 16, DL, MVT::i16);
   } else if (FarCode) {
     auto [Off, Seg] = DAG.SplitScalar(Callee, DL, MVT::i16, MVT::i16);
     RegsToPass.push_back({C166::R4, Off});
@@ -1145,6 +1155,8 @@ SDValue C166TargetLowering::LowerCall(TargetLowering::CallLoweringInfo &CLI,
   SmallVector<SDValue, 8> Ops;
   Ops.push_back(Chain);
   Ops.push_back(Callee);
+  if (CalleeSeg)
+    Ops.push_back(CalleeSeg);
   for (auto &[Reg, Val] : RegsToPass)
     Ops.push_back(DAG.getRegister(Reg, Val.getValueType()));
   const TargetRegisterInfo *TRI = Subtarget.getRegisterInfo();

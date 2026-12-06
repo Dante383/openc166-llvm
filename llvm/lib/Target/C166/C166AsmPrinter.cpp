@@ -1640,8 +1640,9 @@ void C166AsmPrinter::emitInstruction(const MachineInstr *MI) {
     return;
   }
   TailJumped = false;
-  if (MI->getOpcode() == C166::CALLS &&
-      (MI->getOperand(0).isGlobal() || MI->getOperand(0).isSymbol())) {
+  if ((MI->getOpcode() == C166::CALLS &&
+       (MI->getOperand(0).isGlobal() || MI->getOperand(0).isSymbol())) ||
+      MI->getOpcode() == C166::CALLSa) {
     auto Next = std::next(MI->getIterator());
     while (Next != MI->getParent()->instr_end() && Next->isMetaInstruction())
       ++Next;
@@ -1649,8 +1650,11 @@ void C166AsmPrinter::emitInstruction(const MachineInstr *MI) {
         Next->getOpcode() == C166::RETS) {
       MCInst Call, Jump;
       lowerInstruction(MI, Call);
-      Jump.setOpcode(C166::JMPS);
+      Jump.setOpcode(MI->getOpcode() == C166::CALLSa ? C166::JMPSa
+                                                     : C166::JMPS);
       Jump.addOperand(Call.getOperand(0));
+      if (MI->getOpcode() == C166::CALLSa)
+        Jump.addOperand(Call.getOperand(1));
       EmitToStreamer(*OutStreamer, Jump);
       TailJumped = true;
       return;

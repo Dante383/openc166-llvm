@@ -1101,6 +1101,16 @@ def CALLI : C166Inst<2, (outs), (ins GPR:$rs, variable_ops),
 let isCall = 1, Uses = [R0] in
 def CALLS : C166Inst<4, (outs), (ins calltarget:$dst, variable_ops),
                      "CALLS\tSEG $dst, SOF $dst", []>;
+// Calls to a function at a fixed address (selected in C166ISelDAGToDAG).
+let isCall = 1, Uses = [R0] in {
+def CALLSa : C166Inst<4, (outs), (ins imm16:$off, imm16:$seg, variable_ops),
+                      "CALLS\t$seg, $off", []>;
+def CALLAa : C166Inst<4, (outs), (ins imm16:$off, variable_ops),
+                      "CALLA\tcc_UC, $off", []>;
+}
+let isCodeGenOnly = 1 in
+def JMPSa : C166Inst<4, (outs), (ins imm16:$off, imm16:$seg),
+                     "JMPS\t$seg, $off", []>;
 // A far call a far function ends with, CALLS f / RETS, is emitted as
 // JMPS f: f returns to this function's caller (C166AsmPrinter).
 let isCodeGenOnly = 1 in

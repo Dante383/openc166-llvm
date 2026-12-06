@@ -65,6 +65,31 @@ void C166DAGToDAGISel::Select(SDNode *N) {
   if (auto *St = dyn_cast<StoreSDNode>(N))
     if (tryRMW(St))
       return;
+  // A call to a fixed address (C166ISelLowering::LowerCall): CALLS seg, off
+  // in far code, CALLA cc_UC, off in near code.
+  if ((N->getOpcode() == C166ISD::CALLS || N->getOpcode() == C166ISD::CALL) &&
+      isa<ConstantSDNode>(N->getOperand(1))) {
+    bool Far = N->getOpcode() == C166ISD::CALLS;
+    SmallVector<SDValue, 8> Ops;
+    unsigned I = 1;
+    Ops.push_back(N->getOperand(I++));
+    if (Far)
+      Ops.push_back(N->getOperand(I++));
+    SDValue Glue;
+    for (; I < N->getNumOperands(); ++I) {
+      SDValue O = N->getOperand(I);
+      if (O.getValueType() == MVT::Glue)
+        Glue = O;
+      else
+        Ops.push_back(O);
+    }
+    Ops.push_back(N->getOperand(0));
+    if (Glue)
+      Ops.push_back(Glue);
+    ReplaceNode(N, CurDAG->getMachineNode(Far ? C166::CALLSa : C166::CALLAa,
+                                          SDLoc(N), N->getVTList(), Ops));
+    return;
+  }
   if (N->getOpcode() == C166ISD::PUTBIT || N->getOpcode() == C166ISD::PUTBITB ||
       N->getOpcode() == C166ISD::PUTBITNB) {
     selectPutBit(N);
