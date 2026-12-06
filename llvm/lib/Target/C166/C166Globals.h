@@ -14,6 +14,7 @@
 #ifndef LLVM_LIB_TARGET_C166_C166GLOBALS_H
 #define LLVM_LIB_TARGET_C166_C166GLOBALS_H
 
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/DataLayout.h"
@@ -236,6 +237,35 @@ inline int attrRegister(const Attribute &A) {
 }
 inline int returnRegister(const Function &F) {
   return attrRegister(F.getFnAttribute("c166-return"));
+}
+
+/// The GPRs an inline assembly text names (R0-R15, RL0-RH7), as a mask of
+/// register numbers. Operands (%0) are not in it: those are the
+/// instruction's own register operands.
+inline unsigned asmTextGPRs(StringRef Text) {
+  auto IsWord = [](char C) { return isAlnum(C) || C == '_' || C == '?'; };
+  unsigned Mask = 0;
+  for (size_t I = 0; I < Text.size();) {
+    if (!IsWord(Text[I])) {
+      ++I;
+      continue;
+    }
+    size_t J = I;
+    while (J < Text.size() && IsWord(Text[J]))
+      ++J;
+    StringRef W = Text.slice(I, J);
+    I = J;
+    if (W.size() < 2 || toUpper(W[0]) != 'R')
+      continue;
+    W = W.drop_front();
+    bool Byte = toUpper(W[0]) == 'L' || toUpper(W[0]) == 'H';
+    if (Byte)
+      W = W.drop_front();
+    unsigned N;
+    if (!W.empty() && !W.getAsInteger(10, N) && N <= (Byte ? 7u : 15u))
+      Mask |= 1u << N;
+  }
+  return Mask;
 }
 
 } // namespace C166

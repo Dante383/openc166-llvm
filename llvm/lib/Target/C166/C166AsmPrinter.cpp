@@ -27,6 +27,7 @@
 #include "llvm/CodeGen/TargetLoweringObjectFileImpl.h"
 #include "llvm/IR/DebugInfoMetadata.h"
 #include "llvm/IR/GlobalAlias.h"
+#include "llvm/IR/InlineAsm.h"
 #include "llvm/IR/Module.h"
 #include "llvm/MC/MCContext.h"
 #include "llvm/MC/MCSectionELF.h"
@@ -793,6 +794,27 @@ static bool usesGPR(const MachineInstr *MI) {
   return false;
 }
 
+/// Whether a _using() function reaches the user stack through R0 (locals,
+/// calls, inline assembly naming R0), so the new bank needs the interrupted
+/// code's R0.
+static bool usesR0(const MachineFunction &MF) {
+  const TargetRegisterInfo *TRI = MF.getSubtarget().getRegisterInfo();
+  for (const MachineBasicBlock &MBB : MF)
+    for (const MachineInstr &MI : MBB) {
+      if (MI.getOpcode() == C166::BANKIN || MI.getOpcode() == C166::BANKOUT)
+        continue;
+      if (MI.isCall() || MI.readsRegister(C166::R0, TRI) ||
+          MI.modifiesRegister(C166::R0, TRI))
+        return true;
+      if (MI.isInlineAsm() &&
+          (C166::asmTextGPRs(
+               MI.getOperand(InlineAsm::MIOp_AsmString).getSymbolName()) &
+           1))
+        return true;
+    }
+  return false;
+}
+
 /// The highest GPR a _using() function needs in its bank: R15 if it calls
 /// anything (the callee may use them all).
 static unsigned highestGPR(const MachineFunction &MF) {
@@ -800,8 +822,12 @@ static unsigned highestGPR(const MachineFunction &MF) {
   unsigned Max = 0;
   for (const MachineBasicBlock &MBB : MF)
     for (const MachineInstr &MI : MBB) {
-      if (MI.isCall() || MI.isInlineAsm())
+      if (MI.isCall())
         return 15;
+      if (MI.isInlineAsm())
+        if (unsigned Named = C166::asmTextGPRs(
+                MI.getOperand(InlineAsm::MIOp_AsmString).getSymbolName()))
+          Max = std::max(Max, Log2_32(Named));
       for (const MachineOperand &MO : MI.operands()) {
         if (!MO.isReg() || !MO.getReg().isPhysical())
           continue;
@@ -1091,15 +1117,43 @@ void C166AsmPrinter::emitExtr(const MachineInstr *MI) {
   emit(C166::EXTRi, {MCOperand::createImm(N)});
 }
 
+/// A _using() bank given as an address (0xFC56, 64598 or 0FC56H) rather than
+/// a name: the address in A166 notation (0FC56H). Such a bank gets no REGDEF.
+static std::optional<std::string> bankAddress(StringRef Bank) {
+  if (Bank.empty() || !isDigit(Bank[0]))
+    return std::nullopt;
+  uint64_t V;
+  if (Bank.ends_with_insensitive("h") ? Bank.drop_back().getAsInteger(16, V)
+                                      : Bank.getAsInteger(0, V))
+    return std::nullopt;
+  return "0" + utohexstr(V, /*LowerCase=*/false) + "H";
+}
+
 bool C166AsmPrinter::expandPseudo(const MachineInstr *MI) {
   auto Op = [&](unsigned I) { return lowerOperand(MI->getOperand(I)); };
   switch (MI->getOpcode()) {
   case C166::BANKIN: {
-    std::string Bank = C166::usingBank(MF->getFunction())->str();
-    unsigned &Max = Banks[Bank];
-    Max = std::max(Max, highestGPR(*MF));
-    OutStreamer->emitRawText("\tMOV\tDPP3:" + Bank + ", R0\n\tSCXT\tCP, #DPP3:" +
-                             Bank);
+    StringRef Name = *C166::usingBank(MF->getFunction());
+    std::string Bank;
+    if (auto A = bankAddress(Name)) {
+      Bank = *A;
+    } else {
+      Bank = Name.str();
+      unsigned &Max = Banks[Bank];
+      Max = std::max(Max, highestGPR(*MF));
+    }
+    // The interrupted code's R0 (the user stack pointer) into the new bank,
+    // where the function needs one.
+    if (usesR0(*MF))
+      OutStreamer->emitRawText("\tMOV\tDPP3:" + Bank + ", R0");
+    OutStreamer->emitRawText("\tSCXT\tCP, #DPP3:" + Bank);
+    // Inline assembly does not go through emitInstruction: the NOP after
+    // SCXT CP (CPChanged) is here when it comes next.
+    auto Next = std::next(MI->getIterator());
+    while (Next != MI->getParent()->instr_end() && Next->isMetaInstruction())
+      ++Next;
+    if (Next != MI->getParent()->instr_end() && Next->isInlineAsm())
+      OutStreamer->emitRawText("\tNOP");
     return true;
   }
   case C166::BANKOUT:

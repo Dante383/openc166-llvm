@@ -57,13 +57,14 @@ int readbit(void) { return P2_13; }
 // CHECK:       _isr?T ENDP
 void _interrupt(0x22) _using(push) isr(void) { ticks = ticks * 3; }
 
-// _using(bank) switches to that register bank as TASKING does: the bank
-// inherits the user stack pointer, and the instruction after SCXT CP may
-// not use a GPR (the C167's CP pipeline rule). Nothing is pushed.
+// _using(bank) switches to that register bank as TASKING does, and the
+// instruction after SCXT CP may not use a GPR (the C167's CP pipeline
+// rule). Nothing is pushed. The bank gets the user stack pointer (R0) only
+// where the function uses the stack (using-bank.c); this one does not.
 // CHECK-LABEL: _banked:
 // CHECK-NEXT:  _banked?T PROC TASK
-// CHECK:       MOV DPP3:ISR_RB, R0
-// CHECK-NEXT:  SCXT CP, #DPP3:ISR_RB
+// CHECK-NOT:   R0
+// CHECK:       SCXT CP, #DPP3:ISR_RB
 // CHECK-NEXT:  NOP
 // CHECK-NEXT:  MOV R4, #3
 // CHECK-NOT:   [-R0]

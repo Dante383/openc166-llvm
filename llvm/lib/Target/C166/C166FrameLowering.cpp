@@ -15,6 +15,7 @@
 #include "llvm/CodeGen/MachineInstrBuilder.h"
 #include "llvm/CodeGen/TargetInstrInfo.h"
 #include "llvm/CodeGen/TargetSubtargetInfo.h"
+#include "llvm/IR/InlineAsm.h"
 
 using namespace llvm;
 
@@ -24,14 +25,27 @@ static uint64_t localBytes(const MachineFunction &MF) {
   return MFI.getStackSize() - 2 * MFI.getCalleeSavedInfo().size();
 }
 
+/// Inline assembly that may use the multiply/divide unit unseen: its text
+/// names a MUL/DIV instruction or MDL/MDH/MDC (c166.h's _bfld, _nop, ...
+/// do not).
+static bool asmUsesMDUnit(const MachineInstr &MI) {
+  std::string Text =
+      StringRef(MI.getOperand(InlineAsm::MIOp_AsmString).getSymbolName())
+          .upper();
+  for (StringRef Word : {"MUL", "DIV", "MD"})
+    if (Text.find(Word.str()) != std::string::npos)
+      return true;
+  return false;
+}
+
 /// An interrupt function that multiplies, divides or calls anything must
 /// save the multiply/divide unit for the code it interrupted.
 static bool usesMDUnit(const MachineFunction &MF) {
   for (const MachineBasicBlock &MBB : MF)
     for (const MachineInstr &MI : MBB)
-      // Inline assembly may use MDL/MDH (c166.h's _div32), unseen.
-      if (MI.isCall() || MI.isInlineAsm() ||
-          MI.definesRegister(C166::MDL, /*TRI=*/nullptr))
+      if (MI.isCall() || (MI.isInlineAsm() && asmUsesMDUnit(MI)) ||
+          MI.definesRegister(C166::MDL, /*TRI=*/nullptr) ||
+          MI.definesRegister(C166::MDH, /*TRI=*/nullptr))
         return true;
   return false;
 }
@@ -49,7 +63,11 @@ static bool switchesBank(const MachineFunction &MF) {
     for (const MachineInstr &MI : MBB) {
       if (MI.getOpcode() == C166::BANKIN || MI.getOpcode() == C166::BANKOUT)
         continue;
-      if (MI.isCall() || MI.isInlineAsm())
+      if (MI.isCall())
+        return true;
+      if (MI.isInlineAsm() &&
+          C166::asmTextGPRs(
+              MI.getOperand(InlineAsm::MIOp_AsmString).getSymbolName()))
         return true;
       for (const MachineOperand &MO : MI.operands())
         if (MO.isReg() && MO.getReg().isPhysical())
