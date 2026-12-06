@@ -21,7 +21,7 @@ volatile int ticks;
 // CHECK:       MOV DP2, R{{[0-9]+}}
 // CHECK:       BSET P2.12
 // CHECK:       BSET P2.13
-// CHECK:       BFLDL P2, #0, #0
+// CHECK-NOT:   BFLDL
 // CHECK:       BFLDH P2, #15, #5
 // CHECK:       BSET _flags.2
 // CHECK:       BCLR IEN

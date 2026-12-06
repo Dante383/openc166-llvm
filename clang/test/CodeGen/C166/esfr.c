@@ -101,17 +101,28 @@ void copy2(void) { _putbit(_getbit(XP1IC, 3), CC15IC, 6); }
 // CHECK-NEXT: BSET 0F18EH.6
 void at(void) { *(volatile unsigned *)0xF18E |= 0x40; }
 
-// _bfld and _testclear (inline assembly, %E).
+// _bfld and _testclear (inline assembly, %E). _bfld writes only the bytes
+// its mask has bits in (issue 46).
 // CHECK-LABEL: _bf?F
 // CHECK: EXTR #1
 // CHECK-NEXT: BFLDL DP1L, #15, #5
-// CHECK-NEXT: EXTR #1
-// CHECK-NEXT: BFLDH DP1L,
+// CHECK-NOT: BFLD
+// CHECK: RETS
+// CHECK-LABEL: _bf2?F
+// CHECK: EXTR #1
+// CHECK-NEXT: BFLDL DP1L, #240, #80
+// CHECK: EXTR #1
+// CHECK-NEXT: BFLDH DP1L, #15, #10
 // CHECK-LABEL: _bfp?F
 // CHECK-NOT: EXTR
-// CHECK: BFLDL P2,
+// CHECK: BFLDL P2, #15, #5
+// CHECK-NOT: BFLD
+// CHECK: BFLDH P2, #15, #10
+// CHECK-NOT: BFLD
+// CHECK: RETS
 void bf(void) { _bfld(DP1L, 0x0F, 0x05); }
-void bfp(void) { _bfld(P2, 0x0F, 0x05); }
+void bf2(void) { _bfld(DP1L, 0x0FF0, 0x0A50); }
+void bfp(void) { _bfld(P2, 0x0F, 0x05); _bfld(P2, 0x0F00, 0x0A00); }
 // CHECK-LABEL: _tc?F
 // CHECK: EXTR #1
 // CHECK-NEXT: JBC XP1IR,
