@@ -78,6 +78,7 @@ public:
 private:
   bool byteCompares(MachineFunction &MF);
   bool constantSegments(MachineFunction &MF);
+  bool byteZeroTests(MachineFunction &MF);
   bool foldLoad(MachineInstr &L);
   MachineInstr *fold(MachineInstr &U, Register V, const Load &Ld,
                      MachineInstr &L, bool Build);
@@ -665,6 +666,46 @@ static bool extendLoads(MachineFunction &MF, MachineRegisterInfo &MRI,
   return Changed;
 }
 
+/// A byte tested against 0 through its zero extension, MOVBZ r, Rb /
+/// CMP r, #0 / JMP cc_EQ: the byte compared instead (CMPB Rb, #0), which the
+/// printer leaves out after the MOVB that loaded it (the MOVB sets Z).
+/// (Instruction selection compares bytes itself where the extension has no
+/// other use; the extension is left alone for later passes in this one.)
+bool C166FoldLoads::byteZeroTests(MachineFunction &MF) {
+  bool Changed = false;
+  for (MachineBasicBlock &MBB : MF)
+    for (MachineInstr &T : make_early_inc_range(MBB.terminators())) {
+      if (T.getOpcode() != C166::BRCCri || !T.getOperand(1).isImm() ||
+          (T.getOperand(1).getImm() & 0xFFFF) != 0)
+        continue;
+      unsigned CC = T.getOperand(2).getImm();
+      if (CC != C166CC::EQ && CC != C166CC::NE)
+        continue;
+      Register R = T.getOperand(0).getReg();
+      if (!R.isVirtual() || !MRI->hasOneNonDBGUse(R))
+        continue;
+      MachineInstr *Ext = MRI->getVRegDef(R);
+      if (!Ext || Ext->getOpcode() != C166::MOVBZ ||
+          !Ext->getOperand(1).getReg().isVirtual() ||
+          Ext->getOperand(1).getSubReg())
+        continue;
+      Register B = Ext->getOperand(1).getReg();
+      MachineInstrBuilder MIB =
+          BuildMI(MBB, T, T.getDebugLoc(), TII->get(C166::BRCCBri))
+              .addReg(B)
+              .addImm(0)
+              .addImm(CC)
+              .add(T.getOperand(3));
+      if (T.registerDefIsDead(C166::PSW, TRI))
+        MIB->addRegisterDead(C166::PSW, TRI);
+      MRI->clearKillFlags(B);
+      T.eraseFromParent();
+      Ext->eraseFromParent();
+      Changed = true;
+    }
+  return Changed;
+}
+
 /// Whether a _far/_huge access is through a page (EXTP) rather than a
 /// segment (EXTS).
 static bool farAccessIsPage(const MachineInstr &MI) {
@@ -751,6 +792,7 @@ bool C166FoldLoads::runOnMachineFunction(MachineFunction &MF) {
 
   bool Changed = extendLoads(MF, *MRI, *TII);
   Changed |= byteCompares(MF);
+  Changed |= byteZeroTests(MF);
   SmallVector<MachineInstr *, 32> Loads;
   for (MachineBasicBlock &MBB : MF)
     for (MachineInstr &MI : MBB)

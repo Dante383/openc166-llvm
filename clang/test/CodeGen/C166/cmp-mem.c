@@ -43,11 +43,18 @@ void cbcall(void) { if (getb() == uc2) g(); }
 // CHECK:       CALLS SEG _getb, SOF _getb
 // CHECK-NEXT:  CMPB RL4, #41
 void cbimm(void) { if (getb() > 40) g(); }
-// A test for 0 stays MOVBZ, whose flags say it.
+// A test for 0: CMPB of the byte (a MOVB that loaded it would have set Z
+// itself; a call's result has no flags).
 // CHECK-LABEL: _cbzero:
-// CHECK:       MOVBZ R4, RL4
+// CHECK:       CMPB RL4, #0
 // CHECK-NEXT:  JMP cc_{{EQ|NE}},
 void cbzero(void) { if (getb() == 0) g(); }
+// A byte read through a pointer and tested for 0: the MOVB sets Z, no
+// MOVBZ and no CMPB.
+// CHECK-LABEL: _pbzero:
+// CHECK:       MOVB RL4, [R12+#5]
+// CHECK-NEXT:  JMP cc_{{EQ|NE}},
+void pbzero(unsigned char *p, unsigned *q) { if (p[5] == 0) *q = 0; }
 // The same in a select.
 // CHECK-LABEL: _sel:
 // CHECK:       MOVBZ [[R:R[0-9]+]], NOF _uc1

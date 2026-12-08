@@ -107,6 +107,7 @@ private:
   void emit(unsigned Opcode, ArrayRef<MCOperand> Ops);
   bool expandPseudo(const MachineInstr *MI);
   std::optional<unsigned> flagsAlreadySet(const MachineInstr *MI) const;
+  std::optional<unsigned> byteLoadSetFlags(const MachineInstr *MI) const;
   std::optional<unsigned> carryAlreadySet(const MachineInstr *MI) const;
   std::optional<unsigned> compareAlreadyMade(const MachineInstr *MI) const;
   const MachineInstr *stepFor(const MachineInstr *Branch) const;
@@ -668,6 +669,33 @@ C166AsmPrinter::flagsAlreadySet(const MachineInstr *MI) const {
   return setsZN(Prev->getOpcode()) ? CC : std::nullopt;
 }
 
+/// For BRCCB r, #0, = or != right after the MOVB that loaded r's byte:
+/// MOVB set Z from it already (and N; not C or V, so only = and !=).
+std::optional<unsigned>
+C166AsmPrinter::byteLoadSetFlags(const MachineInstr *MI) const {
+  if (MI->getOpcode() != C166::BRCCBri || !MI->getOperand(1).isImm() ||
+      (MI->getOperand(1).getImm() & 0xFF) != 0)
+    return std::nullopt;
+  unsigned CC = MI->getOperand(2).getImm();
+  if (CC != C166CC::EQ && CC != C166CC::NE)
+    return std::nullopt;
+  const MachineInstr *Prev = MI->getPrevNode();
+  while (Prev && Prev->isDebugInstr())
+    Prev = Prev->getPrevNode();
+  if (!Prev)
+    return std::nullopt;
+  switch (Prev->getOpcode()) {
+  case C166::MOVBrm: case C166::MOVBra: case C166::FLDhba: case C166::FLDfba:
+    break;
+  default:
+    return std::nullopt;
+  }
+  const MachineOperand &D = Prev->getOperand(0);
+  if (!D.isReg() || D.isDead() || D.getReg() != MI->getOperand(0).getReg())
+    return std::nullopt;
+  return CC;
+}
+
 /// For BRCC a, b, cc first in a block whose one predecessor ends in a
 /// BRCC that compared a and b (either way round) with a CMP: the flags
 /// still hold that compare, as only jumps come between, so the condition
@@ -704,7 +732,8 @@ C166AsmPrinter::compareAlreadyMade(const MachineInstr *MI) const {
       return std::nullopt;
   // That BRCC must have printed its CMP: not after an operation whose flags
   // it reused, and not as the jump on an overflow bit.
-  if (flagsAlreadySet(&*T) || carryAlreadySet(&*T) || stepFor(&*T))
+  if (flagsAlreadySet(&*T) || byteLoadSetFlags(&*T) || carryAlreadySet(&*T) ||
+      stepFor(&*T))
     return std::nullopt;
   for (const MachineInstr &I : *Pred)
     switch (I.getOpcode()) {
@@ -1217,8 +1246,10 @@ bool C166AsmPrinter::expandPseudo(const MachineInstr *MI) {
   case C166::BRCCBrr:
   case C166::BRCCBri:
   case C166::BRCCBra: {
-    // The compare the block before has just made is left out.
-    if (std::optional<unsigned> CC = compareAlreadyMade(MI)) {
+    // The compare the block before has just made is left out, and CMPB
+    // Rb, #0 right after the MOVB that loaded Rb.
+    std::optional<unsigned> Set = byteLoadSetFlags(MI);
+    if (std::optional<unsigned> CC = Set ? Set : compareAlreadyMade(MI)) {
       emit(C166::JMPcc, {MCOperand::createImm(*CC), Op(3)});
       return true;
     }
