@@ -21,6 +21,7 @@ add_llvm_target(C166CodeGen
   C166ISelDAGToDAG.cpp
   C166ISelLowering.cpp
   C166MDOperands.cpp
+  C166MemMoves.cpp
   C166EdgeMoves.cpp
   C166DeadExtends.cpp
   C166BoolReturns.cpp

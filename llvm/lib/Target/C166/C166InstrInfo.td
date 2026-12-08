@@ -318,6 +318,22 @@ def MOVBSra : C166Inst<4, (outs GPR:$rd), (ins absaddr:$addr),
 def MOVBS : C166Inst<2, (outs GPR:$rd), (ins GPRLlo:$rs), "MOVBS\t$rd, $rs",
                      []>;
 
+// Memory to memory: MOV [Rd], [Rs] and MOV [Rd], [Rs+] (and MOVB), for a
+// load straight into a store of a register nothing reads after
+// (C166MemMoves). The flags are the value's, as the load's.
+let mayLoad = 1, mayStore = 1, Defs = [PSW] in {
+def MOVmm   : C166Inst<2, (outs), (ins GPR:$rd, GPR:$rs),
+                       "MOV\t[$rd], [$rs]", []>;
+def MOVBmm  : C166Inst<2, (outs), (ins GPR:$rd, GPR:$rs),
+                       "MOVB\t[$rd], [$rs]", []>;
+let Constraints = "$rs = $wb" in {
+def MOVmmpi  : C166Inst<2, (outs GPR:$wb), (ins GPR:$rd, GPR:$rs),
+                        "MOV\t[$rd], [$rs+]", []>;
+def MOVBmmpi : C166Inst<2, (outs GPR:$wb), (ins GPR:$rd, GPR:$rs),
+                        "MOVB\t[$rd], [$rs+]", []>;
+}
+}
+
 // User stack push and pop, for saving registers in the prologue/epilogue.
 let Defs = [R0, PSW], Uses = [R0] in {
 let mayStore = 1 in

@@ -28,6 +28,7 @@ FunctionPass *createC166DivL();
 FunctionPass *createC166SubBranch();
 FunctionPass *createC166WideCompares();
 FunctionPass *createC166MDOperands();
+FunctionPass *createC166MemMoves();
 FunctionPass *createC166EdgeMoves();
 FunctionPass *createC166DeadExtends();
 FunctionPass *createC166ReturnJumps();

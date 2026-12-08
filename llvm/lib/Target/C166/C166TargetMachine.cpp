@@ -459,6 +459,7 @@ public:
   void addPreEmitPass() override {
     if (getOptLevel() != CodeGenOptLevel::None) {
       addPass(createC166MDOperands());
+      addPass(createC166MemMoves());
       addPass(createC166DeadExtends());
       addPass(createC166EdgeMoves());
     }
