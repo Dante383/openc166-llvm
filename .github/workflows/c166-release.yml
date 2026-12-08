@@ -215,6 +215,7 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           ls -l dist
+          (cd dist && sha256sum -- * > SHA256SUMS)
           cat > notes.md <<EOF
           Clang with the C166 back end (LLVM 23.1.6 and the \`c166\` branch at
           ${GITHUB_SHA:0:9}), with openc166 $OPENC166_REF and its C runtime.
@@ -222,6 +223,14 @@ jobs:
           openc166's [C compiler guide](https://github.com/Dante383/openc166/blob/main/docs/c-compiler.md).
           This \`clang\` targets C166 by default.
           EOF
+          {
+            echo
+            echo "## SHA-256"
+            echo
+            echo '```'
+            cat dist/SHA256SUMS
+            echo '```'
+          } >> notes.md
           gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" --title "openc166-llvm ${TAG#v}" \
             --notes-file notes.md
