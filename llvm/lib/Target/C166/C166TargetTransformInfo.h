@@ -6,7 +6,7 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// The generic cost model, with one change for loop strength reduction.
+// The generic cost model, with changes for loop strength reduction.
 //
 //===----------------------------------------------------------------------===//
 
@@ -48,6 +48,26 @@ public:
   /// worse: with 16 registers and no scaled addressing, a second induction
   /// variable for a value used after the loop costs an add per step.
   bool shouldDropLSRSolutionIfLessProfitable() const override { return true; }
+
+  /// A base add in a loop (a + i, both live on) is a MOV and an ADD on a
+  /// two-operand machine; a step of an induction variable is one ADD, and
+  /// the one compared at the end of the loop often none (CMPI1/CMPD1). So
+  /// after the registers, the instructions per step: each induction
+  /// variable stepped and each base add twice; between those, fewer base
+  /// adds (issue 50: a + i and b + i in a copy loop, where two pointers
+  /// stepped are as many registers).
+  bool isLSRCostLess(const TargetTransformInfo::LSRCost &C1,
+                     const TargetTransformInfo::LSRCost &C2) const override {
+    auto Steps = [](const TargetTransformInfo::LSRCost &C) {
+      return C.AddRecCost + 2 * C.NumBaseAdds;
+    };
+    return std::make_tuple(C1.NumRegs, Steps(C1), C1.NumBaseAdds,
+                           C1.AddRecCost, C1.NumIVMuls, C1.ScaleCost,
+                           C1.ImmCost, C1.SetupCost) <
+           std::make_tuple(C2.NumRegs, Steps(C2), C2.NumBaseAdds,
+                           C2.AddRecCost, C2.NumIVMuls, C2.ScaleCost,
+                           C2.ImmCost, C2.SetupCost);
+  }
 
   /// DIVU/DIV leave quotient and remainder in MDL and MDH, and DIVLU/DIVL
   /// (C166DivL: _divu32, _modu32) a 32-bit dividend's: a / and % of the

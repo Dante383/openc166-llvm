@@ -33,6 +33,8 @@ FunctionPass *createC166DeadExtends();
 FunctionPass *createC166ReturnJumps();
 FunctionPass *createC166BoolReturns();
 FunctionPass *createC166DirectStores();
+FunctionPass *createC166LSRAddresses();
+FunctionPass *createC166LSRAddressesRestore();
 FunctionPass *createC166PutBitPaths();
 FunctionPass *createC166ConstantsAfterCalls();
 FunctionPass *createC166VolatileBits();

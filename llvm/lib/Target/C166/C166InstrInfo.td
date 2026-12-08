@@ -189,6 +189,13 @@ def absaddr : Operand<i16> {
   let PrintMethod = "printAbsAddr";
 }
 
+// The segment (page) of a _huge (_far) access: a register, EXTS Rw, or a
+// constant, EXTS #seg, which C166FoldLoads puts in place of a register
+// loaded with it (a constant segment in a loop then takes no register).
+def segop : RegisterOperand<GPR> {
+  let OperandType = "OPERAND_UNKNOWN";
+}
+
 // A word register of R0..R7 used as its low byte: R5 prints as RL5.
 def GPRLlo : RegisterOperand<GPRL, "printLowByte">;
 // ... and as its high byte: R5 prints as RH5.
@@ -637,7 +644,7 @@ foreach op = ["ADD", "SUB", "AND", "OR", "XOR"] in {
     def op#"rind" : C166Inst<2, (outs GPR:$rd), (ins GPR:$src, GPRI:$p),
                              op#"\t$rd, [$p]", []>;
     def op#"fi"   : C166Pseudo<(outs GPR:$rd),
-                               (ins GPR:$src, GPRI:$p, GPR:$seg, imm16:$far),
+                               (ins GPR:$src, GPRI:$p, segop:$seg, imm16:$far),
                                "", []>;
   }
   let Constraints = "$src = $rd, $p = $wb" in
@@ -677,17 +684,17 @@ def BMOVNa : C166Inst<4, (outs), (ins absaddr:$addr, imm16:$n),
 let Defs = [PSW] in {
 let mayLoad = 1 in {
 foreach sp = ["h", "f"] in {
-  def FLD#sp#w   : C166Pseudo<(outs GPR:$rd), (ins memop:$off, GPR:$seg), "", []>;
-  def FLD#sp#bz  : C166Pseudo<(outs GPRL:$rd), (ins memop:$off, GPR:$seg), "", []>;
-  def FLD#sp#bs  : C166Pseudo<(outs GPRL:$rd), (ins memop:$off, GPR:$seg), "", []>;
+  def FLD#sp#w   : C166Pseudo<(outs GPR:$rd), (ins memop:$off, segop:$seg), "", []>;
+  def FLD#sp#bz  : C166Pseudo<(outs GPRL:$rd), (ins memop:$off, segop:$seg), "", []>;
+  def FLD#sp#bs  : C166Pseudo<(outs GPRL:$rd), (ins memop:$off, segop:$seg), "", []>;
   // The byte alone (MOVB), for a compare of bytes (CMPB).
-  def FLD#sp#ba  : C166Pseudo<(outs GPRL:$rd), (ins memop:$off, GPR:$seg), "", []>;
+  def FLD#sp#ba  : C166Pseudo<(outs GPRL:$rd), (ins memop:$off, segop:$seg), "", []>;
 }
 }
 let mayStore = 1 in {
 foreach sp = ["h", "f"] in {
-  def FST#sp#w : C166Pseudo<(outs), (ins GPR:$v, memop:$off, GPR:$seg), "", []>;
-  def FST#sp#b : C166Pseudo<(outs), (ins GPRL:$v, memop:$off, GPR:$seg), "", []>;
+  def FST#sp#w : C166Pseudo<(outs), (ins GPR:$v, memop:$off, segop:$seg), "", []>;
+  def FST#sp#b : C166Pseudo<(outs), (ins GPRL:$v, memop:$off, segop:$seg), "", []>;
 }
 }
 }
@@ -920,10 +927,10 @@ def BRCCBrind : C166Pseudo<(outs),
                            (ins GPRL:$a, GPRI:$p, cccode:$cc, brtarget:$dst),
                            "", []>;
 def BRCCfi  : C166Pseudo<(outs),
-                         (ins GPR:$a, GPRI:$p, GPR:$seg, imm16:$far,
+                         (ins GPR:$a, GPRI:$p, segop:$seg, imm16:$far,
                               cccode:$cc, brtarget:$dst), "", []>;
 def BRCCBfi : C166Pseudo<(outs),
-                         (ins GPRL:$a, GPRI:$p, GPR:$seg, imm16:$far,
+                         (ins GPRL:$a, GPRI:$p, segop:$seg, imm16:$far,
                               cccode:$cc, brtarget:$dst), "", []>;
 }
 }

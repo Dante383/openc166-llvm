@@ -263,6 +263,12 @@ bool C166InstrInfo::reverseBranchCondition(
 }
 
 // Upper bounds: generic JMP and CALL may become the short forms.
+/// The EXTS/EXTP before a _far/_huge access: EXTS Rw, or EXTS #seg for a
+/// constant segment.
+static unsigned extSize(const MachineOperand &Seg) {
+  return Seg.isImm() ? 4 : 2;
+}
+
 unsigned C166InstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
   switch (MI.getOpcode()) {
   case TargetOpcode::INLINEASM:
@@ -276,12 +282,13 @@ unsigned C166InstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
   case C166::BRCCrind:
   case C166::BRCCBrind:
     return 2 + 4;
+  // EXTS Rw is 2 bytes, EXTS #seg 4 (a constant segment, C166FoldLoads).
   case C166::BRCCfi:
   case C166::BRCCBfi:
-    return 2 + 2 + 4;
+    return extSize(MI.getOperand(2)) + 2 + 4;
   case C166::ADDfi: case C166::SUBfi: case C166::ANDfi: case C166::ORfi:
   case C166::XORfi:
-    return 2 + 2;
+    return extSize(MI.getOperand(3)) + 2;
   case C166::BRCCri:
   case C166::BRCCra:
   case C166::BRCCBri:
@@ -379,11 +386,12 @@ unsigned C166InstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
   case C166::FLDhw: case C166::FLDfw: case C166::FLDhba: case C166::FLDfba:
   case C166::FSThw: case C166::FSThb: case C166::FSTfw: case C166::FSTfb: {
     const MachineOperand &D = MI.getOperand(2);
-    return 2 + (D.isImm() && D.getImm() == 0 ? 2 : 4);
+    return extSize(MI.getOperand(3)) + (D.isImm() && D.getImm() == 0 ? 2 : 4);
   }
   case C166::FLDhbz: case C166::FLDhbs: case C166::FLDfbz: case C166::FLDfbs: {
     const MachineOperand &D = MI.getOperand(2);
-    return 2 + (D.isImm() && D.getImm() == 0 ? 2 : 4) + 2;
+    return extSize(MI.getOperand(3)) + (D.isImm() && D.getImm() == 0 ? 2 : 4) +
+           2;
   }
   case C166::FLDAhw: case C166::FLDAhbz: case C166::FLDAhbs:
   case C166::FLDAfw: case C166::FLDAfbz: case C166::FLDAfbs:

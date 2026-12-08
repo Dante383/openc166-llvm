@@ -415,6 +415,13 @@ public:
     addPass(createC166WideShifts());
     if (!Opt)
       addPass(createC166DivL());
+    // Constant addresses in loops as symbols, which LSR folds into
+    // [Ri+#sym] as C166 does, and back after it (GCLowering comes right
+    // after LSR).
+    if (Opt) {
+      addPass(createC166LSRAddresses());
+      insertPass(&GCLoweringID, createC166LSRAddressesRestore());
+    }
     TargetPassConfig::addIRPasses();
   }
 

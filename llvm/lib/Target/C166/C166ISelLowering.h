@@ -46,6 +46,22 @@ public:
     return true;
   }
 
+  /// [Rw], [Rw+#data16] and a direct address, data16 and the address a
+  /// symbol plus a constant or a constant: one register at most, never two
+  /// added. Constant addresses in loops are symbols for LSR
+  /// (C166LSRAddresses), so that [Ri+#0D69AH] is one register too.
+  bool isLegalAddressingMode(const DataLayout &DL, const AddrMode &AM,
+                             Type *Ty, unsigned AddrSpace,
+                             Instruction *I = nullptr) const override {
+    if (AM.ScalableOffset || (AM.Scale != 0 && AM.Scale != 1))
+      return false;
+    unsigned Regs = unsigned(AM.HasBaseReg) + (AM.Scale != 0);
+    // A _huge/_far symbol is EXTS #SEG x with SOF x direct, no register.
+    if (AM.BaseGV && Regs && DL.getPointerSizeInBits(AddrSpace) != 16)
+      return false;
+    return Regs <= 1;
+  }
+
   bool getPostIndexedAddressParts(SDNode *N, SDNode *Op, SDValue &Base,
                                   SDValue &Offset, ISD::MemIndexedMode &AM,
                                   SelectionDAG &DAG) const override;

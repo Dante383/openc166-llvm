@@ -945,31 +945,38 @@ void C166AsmPrinter::overflowBit(const MachineInstr *MI, unsigned OvIdx) {
 
 namespace {
 /// A load or store through a _far/_huge pointer (FLD*, FST*): whether it
-/// is EXTP rather than EXTS, its segment or page register, and how many
-/// instructions it prints (a byte load extends after the MOVB).
+/// is EXTP rather than EXTS, its segment or page (a register, or a
+/// constant: EXTS #seg), and how many instructions it prints (a byte load
+/// extends after the MOVB).
 struct FarAccess {
   bool Far;
-  Register Seg;
+  const MachineOperand *SegOp;
   unsigned Count;
+  /// The register, or none for a constant segment.
+  Register reg() const { return SegOp->isReg() ? SegOp->getReg() : Register(); }
+  bool sameSegment(const FarAccess &B) const {
+    if (SegOp->isReg() != B.SegOp->isReg())
+      return false;
+    return SegOp->isReg() ? SegOp->getReg() == B.SegOp->getReg()
+                          : SegOp->getImm() == B.SegOp->getImm();
+  }
 };
 std::optional<FarAccess> farAccess(const MachineInstr &MI) {
   switch (MI.getOpcode()) {
   // Memory operands through a far pointer: (.., ptr, seg, far, ..).
   case C166::BRCCfi: case C166::BRCCBfi:
-    return FarAccess{MI.getOperand(3).getImm() != 0, MI.getOperand(2).getReg(),
-                     1};
+    return FarAccess{MI.getOperand(3).getImm() != 0, &MI.getOperand(2), 1};
   case C166::ADDfi: case C166::SUBfi: case C166::ANDfi: case C166::ORfi:
   case C166::XORfi:
-    return FarAccess{MI.getOperand(4).getImm() != 0, MI.getOperand(3).getReg(),
-                     1};
+    return FarAccess{MI.getOperand(4).getImm() != 0, &MI.getOperand(3), 1};
   case C166::FLDhw: case C166::FLDhba: case C166::FSThw: case C166::FSThb:
-    return FarAccess{false, MI.getOperand(3).getReg(), 1};
+    return FarAccess{false, &MI.getOperand(3), 1};
   case C166::FLDfw: case C166::FLDfba: case C166::FSTfw: case C166::FSTfb:
-    return FarAccess{true, MI.getOperand(3).getReg(), 1};
+    return FarAccess{true, &MI.getOperand(3), 1};
   case C166::FLDhbz: case C166::FLDhbs:
-    return FarAccess{false, MI.getOperand(3).getReg(), 2};
+    return FarAccess{false, &MI.getOperand(3), 2};
   case C166::FLDfbz: case C166::FLDfbs:
-    return FarAccess{true, MI.getOperand(3).getReg(), 2};
+    return FarAccess{true, &MI.getOperand(3), 2};
   default:
     return std::nullopt;
   }
@@ -988,6 +995,7 @@ void C166AsmPrinter::emitFarExt(const MachineInstr *MI) {
   }
   const TargetRegisterInfo *TRI = MF->getSubtarget().getRegisterInfo();
   FarAccess A = *farAccess(*MI);
+  Register Seg = A.reg();
   unsigned N = 1, Used = A.Count, Pending = 0;
   const MachineInstr *Prev = MI;
   // An instruction between two accesses that the sequence may cover: one
@@ -1000,7 +1008,7 @@ void C166AsmPrinter::emitFarExt(const MachineInstr *MI) {
            !I.readsRegister(C166::MDH, TRI) &&
            !I.modifiesRegister(C166::MDL, TRI) &&
            !I.modifiesRegister(C166::MDH, TRI) &&
-           !I.modifiesRegister(A.Seg, TRI) && !I.isInlineAsm();
+           !(Seg && I.modifiesRegister(Seg, TRI)) && !I.isInlineAsm();
   };
   for (const MachineInstr *Next = MI->getNextNode(); Next;
        Next = Next->getNextNode()) {
@@ -1011,17 +1019,17 @@ void C166AsmPrinter::emitFarExt(const MachineInstr *MI) {
       if (!Plain(*Next) || Used + Pending + 2 > 4)
         break;
       // A load into the segment register before it ends the run too.
-      if (Prev->getNumExplicitDefs() && Prev->getOperand(0).isReg() &&
-          TRI->regsOverlap(Prev->getOperand(0).getReg(), A.Seg))
+      if (Seg && Prev->getNumExplicitDefs() && Prev->getOperand(0).isReg() &&
+          TRI->regsOverlap(Prev->getOperand(0).getReg(), Seg))
         break;
       ++Pending;
       continue;
     }
-    if (B->Far != A.Far || B->Seg != A.Seg || Used + Pending + 1 > 4)
+    if (B->Far != A.Far || !A.sameSegment(*B) || Used + Pending + 1 > 4)
       break;
     // A load into the segment register ends the run.
-    if (Prev->getNumExplicitDefs() && Prev->getOperand(0).isReg() &&
-        TRI->regsOverlap(Prev->getOperand(0).getReg(), A.Seg))
+    if (Seg && Prev->getNumExplicitDefs() && Prev->getOperand(0).isReg() &&
+        TRI->regsOverlap(Prev->getOperand(0).getReg(), Seg))
       break;
     N = Used + Pending + 1;
     Used += Pending + B->Count;
@@ -1029,8 +1037,12 @@ void C166AsmPrinter::emitFarExt(const MachineInstr *MI) {
     ++ExtCovered;
     Prev = Next;
   }
-  emit(A.Far ? C166::EXTPr : C166::EXTSr,
-       {MCOperand::createReg(A.Seg), MCOperand::createImm(N)});
+  if (!Seg)
+    emit(A.Far ? C166::EXTPi : C166::EXTSi,
+         {MCOperand::createImm(A.SegOp->getImm()), MCOperand::createImm(N)});
+  else
+    emit(A.Far ? C166::EXTPr : C166::EXTSr,
+         {MCOperand::createReg(Seg), MCOperand::createImm(N)});
 }
 
 namespace {

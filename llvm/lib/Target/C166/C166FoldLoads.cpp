@@ -76,6 +76,7 @@ public:
 
 private:
   bool byteCompares(MachineFunction &MF);
+  bool constantSegments(MachineFunction &MF);
   bool foldLoad(MachineInstr &L);
   MachineInstr *fold(MachineInstr &U, Register V, const Load &Ld,
                      MachineInstr &L, bool Build);
@@ -594,6 +595,77 @@ static bool extendLoads(MachineFunction &MF, MachineRegisterInfo &MRI,
   return Changed;
 }
 
+/// Whether a _far/_huge access is through a page (EXTP) rather than a
+/// segment (EXTS).
+static bool farAccessIsPage(const MachineInstr &MI) {
+  switch (MI.getOpcode()) {
+  case C166::FLDfw: case C166::FLDfbz: case C166::FLDfbs: case C166::FLDfba:
+  case C166::FSTfw: case C166::FSTfb:
+    return true;
+  case C166::BRCCfi: case C166::BRCCBfi:
+    return MI.getOperand(3).getImm() != 0;
+  case C166::ADDfi: case C166::SUBfi: case C166::ANDfi: case C166::ORfi:
+  case C166::XORfi:
+    return MI.getOperand(4).getImm() != 0;
+  default:
+    return false;
+  }
+}
+
+/// The segment (page) operand of a _huge (_far) access, or -1.
+static int segOperand(unsigned Opc) {
+  switch (Opc) {
+  case C166::FLDhw: case C166::FLDhbz: case C166::FLDhbs: case C166::FLDhba:
+  case C166::FLDfw: case C166::FLDfbz: case C166::FLDfbs: case C166::FLDfba:
+  case C166::FSThw: case C166::FSThb: case C166::FSTfw: case C166::FSTfb:
+  case C166::ADDfi: case C166::SUBfi: case C166::ANDfi: case C166::ORfi:
+  case C166::XORfi:
+    return 3;
+  case C166::BRCCfi: case C166::BRCCBfi:
+    return 2;
+  default:
+    return -1;
+  }
+}
+
+/// A constant segment (page) loaded into a register, MOV Rseg, #n, as the
+/// access's own constant: EXTS #n, #1 (4 bytes) for MOV + EXTS Rseg, #1
+/// (2 + 2), as TASKING does. A register and an instruction fewer; where
+/// one MOV served several accesses it is 2 bytes more for each further
+/// one, but register allocation mostly redoes the MOV before each anyway
+/// (in a loop, in every step).
+bool C166FoldLoads::constantSegments(MachineFunction &MF) {
+  bool Changed = false;
+  SmallVector<MachineInstr *, 4> Dead;
+  for (MachineBasicBlock &MBB : MF)
+    for (MachineInstr &MI : MBB) {
+      int Idx = segOperand(MI.getOpcode());
+      if (Idx < 0)
+        continue;
+      MachineOperand &S = MI.getOperand(Idx);
+      if (!S.isReg() || !S.getReg().isVirtual() || S.getSubReg())
+        continue;
+      MachineInstr *Def = MRI->getUniqueVRegDef(S.getReg());
+      if (!Def || Def->getOpcode() != C166::MOVri || !Def->getOperand(1).isImm())
+        continue;
+      // EXTS #seg8, EXTP #pag10.
+      bool Far = farAccessIsPage(MI);
+      uint64_t V = Def->getOperand(1).getImm() & 0xFFFF;
+      if (V > (Far ? 0x3FFu : 0xFFu))
+        continue;
+      Register R = S.getReg();
+      S.ChangeToImmediate(V);
+      Changed = true;
+      // The MOV, now unused (dead-code elimination leaves MOVri, which is
+      // not marked free of side effects).
+      if (MRI->use_nodbg_empty(R))
+        Dead.push_back(Def);
+    }
+  for (MachineInstr *D : Dead)
+    D->eraseFromParent();
+  return Changed;
+}
+
 bool C166FoldLoads::runOnMachineFunction(MachineFunction &MF) {
   if (skipFunction(MF.getFunction()))
     return false;
@@ -616,6 +688,7 @@ bool C166FoldLoads::runOnMachineFunction(MachineFunction &MF) {
         Loads.push_back(&MI);
   for (MachineInstr *L : Loads)
     Changed |= foldLoad(*L);
+  Changed |= constantSegments(MF);
   return Changed;
 }
 
