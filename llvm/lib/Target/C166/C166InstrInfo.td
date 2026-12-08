@@ -98,6 +98,12 @@ def C166farlda : SDNode<"C166ISD::FARLDA", SDT_C166FarLdA,
 def C166farsta : SDNode<"C166ISD::FARSTA", SDT_C166FarStA,
                         [SDNPHasChain, SDNPMayStore, SDNPMemOperand]>;
 def C166sub32 : SDNode<"C166ISD::SUB32", SDT_C166Arith32>;
+// A jump table entry in a segmented model: (index * 2, table). The table is
+// in the function's code section (its segment), read through EXTS #SEG.
+def C166jtld : SDNode<"C166ISD::JTLD",
+                      SDTypeProfile<1, 2, [SDTCisVT<0, i16>, SDTCisVT<1, i16>,
+                                           SDTCisVT<2, i16>]>,
+                      [SDNPHasChain, SDNPMayLoad]>;
 // y +/- the high word of (hi:lo + 8000H), the high word of a product
 // rounded: (result, lo destroyed) of (y, lo, hi). ADD lo, lo puts bit 15
 // of lo into C; ADDC/SUBC y, hi adds (subtracts) it with hi.
@@ -958,6 +964,12 @@ let isBarrier = 1, isIndirectBranch = 1 in
 def JMPI : C166Inst<2, (outs), (ins GPR:$rs), "JMPI\tcc_UC, [$rs]",
                     [(brind GPR:$rs)]>;
 }
+
+// EXTS #SEG table, #1 / MOV Rd, [Ri+#SOF table]: an entry of a jump table
+// in the code (segmented models), the label's offset in its segment.
+let mayLoad = 1, Defs = [PSW] in
+def JTLD : C166Pseudo<(outs GPR:$rd), (ins GPR:$idx, i16imm:$jt), "",
+                      [(set GPR:$rd, (C166jtld GPR:$idx, tjumptable:$jt))]>;
 
 // Jumps on a bit: JB/JNB, relative only (about +-256 bytes); the branch
 // relaxation pass turns one that cannot reach into the opposite jump over a

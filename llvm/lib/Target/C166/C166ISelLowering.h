@@ -62,6 +62,9 @@ public:
     return Regs <= 1;
   }
 
+  /// A jump table index is a word (JTLD scales it), in every model.
+  MVT getJumpTableRegTy(const DataLayout &) const override { return MVT::i16; }
+
   bool getPostIndexedAddressParts(SDNode *N, SDNode *Op, SDValue &Base,
                                   SDValue &Offset, ISD::MemIndexedMode &AM,
                                   SelectionDAG &DAG) const override;

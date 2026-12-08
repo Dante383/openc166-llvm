@@ -185,12 +185,12 @@ C166TargetLowering::C166TargetLowering(const TargetMachine &TM,
   setOperationAction(ISD::BR_CC, MVT::i16, Custom);
   setOperationAction(ISD::SELECT_CC, MVT::i16, Custom);
   setOperationAction(ISD::BRCOND, MVT::Other, Expand);
-  setOperationAction(ISD::BR_JT, MVT::Other, Expand);
-  // JMPI only jumps within the current segment, and a jump table of 16-bit
-  // label addresses breaks once code is above 64 KB: no jump tables in the
-  // segmented models.
-  if (C166::segmentedModel(TM.createDataLayout()))
-    setMinimumJumpTableEntries(UINT_MAX);
+  // JMPI jumps within the current segment. In the segmented models the
+  // table is in the function's code section, its entries the labels'
+  // offsets in that segment (SOF), read through EXTS #SEG (JTLD).
+  setOperationAction(ISD::BR_JT, MVT::Other,
+                     C166::segmentedModel(TM.createDataLayout()) ? Custom
+                                                                 : Expand);
   setOperationAction(ISD::SETCC, MVT::i16, Expand);
   setOperationAction(ISD::SELECT, MVT::i16, Expand);
 
@@ -284,6 +284,17 @@ SDValue C166TargetLowering::LowerOperation(SDValue Op,
     return lowerBlockAddress(Op, DAG);
   case ISD::JumpTable:
     return lowerJumpTable(Op, DAG);
+  case ISD::BR_JT: {
+    // (chain, table, index): JMPI cc_UC, [entry].
+    SDLoc DL(Op);
+    unsigned JTI = cast<JumpTableSDNode>(Op.getOperand(1))->getIndex();
+    SDValue Idx = DAG.getNode(ISD::SHL, DL, MVT::i16, Op.getOperand(2),
+                              DAG.getConstant(1, DL, MVT::i16));
+    SDValue Entry = DAG.getNode(C166ISD::JTLD, DL, DAG.getVTList(MVT::i16, MVT::Other),
+                                Op.getOperand(0), Idx,
+                                DAG.getTargetJumpTable(JTI, MVT::i16));
+    return DAG.getNode(ISD::BRIND, DL, MVT::Other, Entry.getValue(1), Entry);
+  }
   case ISD::SADDO:
   case ISD::SSUBO: {
     SDLoc DL(Op);

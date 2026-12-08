@@ -11,6 +11,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "C166.h"
+#include "llvm/CodeGen/MachineJumpTableInfo.h"
 #include "C166Globals.h"
 #include "C166TargetMachine.h"
 #include "MCTargetDesc/C166CondCode.h"
@@ -80,6 +81,7 @@ public:
   bool doInitialization(Module &M) override;
   void emitInstruction(const MachineInstr *MI) override;
   void emitFunctionBodyEnd() override;
+  void emitJumpTableInfo() override;
   void emitGlobalVariable(const GlobalVariable *GV) override;
   void emitLinkage(const GlobalValue *GV, MCSymbol *GVSym) const override;
   void emitFixedVariable(const GlobalVariable *GV);
@@ -1314,6 +1316,18 @@ bool C166AsmPrinter::expandPseudo(const MachineInstr *MI) {
     }
     return true;
   }
+  // A jump table entry: EXTS #SEG table, #1 / MOV Rd, [Ri+#SOF table].
+  case C166::JTLD: {
+    MCSymbol *JT = GetJTISymbol(MI->getOperand(2).getIndex());
+    const MCExpr *Sym = MCSymbolRefExpr::create(JT, OutContext);
+    auto Spec = [&](C166MCExpr::Specifier S) {
+      return MCOperand::createExpr(
+          MCSpecifierExpr::create(Sym, S, OutContext));
+    };
+    emit(C166::EXTSi, {Spec(C166MCExpr::SEG), MCOperand::createImm(1)});
+    emit(C166::MOVrm, {Op(0), Op(1), Spec(C166MCExpr::SOF)});
+    return true;
+  }
   case C166::FSThw: case C166::FSThb: case C166::FSTfw: case C166::FSTfb: {
     unsigned Opc = MI->getOpcode();
     emitFarExt(MI);
@@ -1733,6 +1747,31 @@ void C166AsmPrinter::emitInstruction(const MachineInstr *MI) {
   MCInst Inst;
   lowerInstruction(MI, Inst);
   EmitToStreamer(*OutStreamer, Inst);
+}
+
+/// The jump tables of a segmented model: in the function's own code
+/// section, after it, each entry its label's offset in the segment
+/// (JMPI keeps CSP); JTLD reads them through EXTS #SEG.
+void C166AsmPrinter::emitJumpTableInfo() {
+  const MachineJumpTableInfo *MJTI = MF->getJumpTableInfo();
+  if (!MJTI || MJTI->isEmpty())
+    return;
+  if (!C166::segmentedModel(getDataLayout())) {
+    AsmPrinter::emitJumpTableInfo();
+    return;
+  }
+  const auto &JT = MJTI->getJumpTables();
+  for (unsigned I = 0, E = JT.size(); I != E; ++I) {
+    if (JT[I].MBBs.empty())
+      continue;
+    OutStreamer->emitLabel(GetJTISymbol(I));
+    for (const MachineBasicBlock *MBB : JT[I].MBBs)
+      OutStreamer->emitValue(
+          MCSpecifierExpr::create(
+              MCSymbolRefExpr::create(MBB->getSymbol(), OutContext),
+              C166MCExpr::SOF, OutContext),
+          2);
+  }
 }
 
 void C166AsmPrinter::emitFunctionBodyEnd() {
