@@ -7,7 +7,8 @@
 #define MAPS ((unsigned char *)0xF395)
 
 // CHECK-LABEL: _clamp:
-// CHECK:       [[LOOP:\?LBB[0-9_]+]]: {{.*}}%for.body3
+// CHECK:       Child Loop
+// CHECK:       [[LOOP:\?LBB[0-9_]+]]:
 // CHECK:       MOVB [[B:RL[0-9]+]], {{\[}}[[P:R[0-9]+]]{{\]}}
 // CHECK-NOT:   MUL
 // CHECK:       MOVB {{\[}}[[P]]{{\]}}, [[B]]
