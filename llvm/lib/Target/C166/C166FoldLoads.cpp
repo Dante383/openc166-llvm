@@ -37,6 +37,7 @@
 #include "MCTargetDesc/C166MCTargetDesc.h"
 #include "llvm/CodeGen/MachineDominators.h"
 #include "llvm/CodeGen/MachineFunctionPass.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/CodeGen/MachineInstrBuilder.h"
 #include "llvm/CodeGen/MachineLoopInfo.h"
 #include "llvm/CodeGen/MachineRegisterInfo.h"
@@ -81,6 +82,8 @@ private:
   MachineInstr *fold(MachineInstr &U, Register V, const Load &Ld,
                      MachineInstr &L, bool Build);
   bool canUsePointer(Register Ptr) const;
+  bool liveAcross(Register R, MachineLoop *L) const;
+  bool crowdsLoop(Register Ptr) const;
 
   MachineRegisterInfo *MRI = nullptr;
   const TargetInstrInfo *TII = nullptr;
@@ -245,8 +248,75 @@ MachineInstr *C166FoldLoads::fold(MachineInstr &U, Register V, const Load &Ld,
 /// Whether a pointer can go in R1..R3. They are caller-saved, so in a
 /// function with calls only a pointer that lives within one block, with no
 /// call there while it does.
+/// Whether R is live across loop L without being used in it: defined
+/// before the loop and used in a block reached from it.
+bool C166FoldLoads::liveAcross(Register R, MachineLoop *L) const {
+  MachineInstr *Def = MRI->getVRegDef(R);
+  if (!Def)
+    return false;
+  MachineBasicBlock *DefBB = Def->getParent();
+  if (L->contains(DefBB) || !MDT->dominates(DefBB, L->getHeader()))
+    return false;
+  SmallPtrSet<MachineBasicBlock *, 8> UseBBs;
+  for (MachineInstr &U : MRI->use_nodbg_instructions(R)) {
+    if (L->contains(U.getParent()))
+      return false;
+    UseBBs.insert(U.getParent());
+  }
+  SmallPtrSet<MachineBasicBlock *, 16> Seen;
+  SmallVector<MachineBasicBlock *, 16> Work;
+  for (MachineBasicBlock *B : L->blocks())
+    Work.append(B->succ_begin(), B->succ_end());
+  while (!Work.empty()) {
+    MachineBasicBlock *B = Work.pop_back_val();
+    if (!Seen.insert(B).second || L->contains(B))
+      continue;
+    if (UseBBs.count(B))
+      return true;
+    if (B == DefBB)
+      continue;
+    Work.append(B->succ_begin(), B->succ_end());
+  }
+  return false;
+}
+
+/// Whether Ptr, held in R1-R3, would be live across a loop whose own
+/// values in R1-R3 (used or defined in it, or live across it too) leave
+/// none for it.
+bool C166FoldLoads::crowdsLoop(Register Ptr) const {
+  SmallVector<MachineLoop *, 8> Loops(MLI->begin(), MLI->end());
+  while (!Loops.empty()) {
+    MachineLoop *L = Loops.pop_back_val();
+    Loops.append(L->begin(), L->end());
+    if (!liveAcross(Ptr, L))
+      continue;
+    unsigned N = 0;
+    for (unsigned I = 0, E = MRI->getNumVirtRegs(); I != E; ++I) {
+      Register R = Register::index2VirtReg(I);
+      if (R == Ptr || MRI->reg_nodbg_empty(R) ||
+          !TRI->getCommonSubClass(MRI->getRegClass(R), &C166::GPRIRegClass) ||
+          MRI->getRegClass(R) != &C166::GPRIRegClass)
+        continue;
+      bool In = any_of(MRI->reg_nodbg_instructions(R), [&](MachineInstr &I) {
+        return L->contains(I.getParent());
+      });
+      if (In || liveAcross(R, L))
+        ++N;
+    }
+    // Two of its own and this one fill R1-R3 (the loop's result or bound
+    // is often a third, which the count above does not see).
+    if (N >= 2)
+      return true;
+  }
+  return false;
+}
+
 bool C166FoldLoads::canUsePointer(Register Ptr) const {
   if (!TRI->getCommonSubClass(MRI->getRegClass(Ptr), &C166::GPRIRegClass))
+    return false;
+  // Only three registers (R1-R3) take [Rw] as an ALU operand; a pointer
+  // held in one across a loop takes it from the loop's own (issue 22).
+  if (crowdsLoop(Ptr))
     return false;
   if (!HasCalls)
     return true;
