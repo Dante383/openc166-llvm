@@ -53,18 +53,27 @@ public:
   /// two-operand machine; a step of an induction variable is one ADD, and
   /// the one compared at the end of the loop often none (CMPI1/CMPD1). So
   /// after the registers, the instructions per step: each induction
-  /// variable stepped and each base add twice; between those, fewer base
-  /// adds (issue 50: a + i and b + i in a copy loop, where two pointers
-  /// stepped are as many registers).
+  /// variable stepped, each base add twice and each multiply (a constant
+  /// in a register, MUL, MDL) three times; between those, fewer base
+  /// adds (issue 50: a + i and b + i in a copy loop). The registers count
+  /// one for the
+  /// base adds: their sum is a register of its own, which LSR does not
+  /// count (i + 60 * m from a loop-invariant i is one register to LSR, a
+  /// pointer stepped by 60 and a counter two, but both take three).
   bool isLSRCostLess(const TargetTransformInfo::LSRCost &C1,
                      const TargetTransformInfo::LSRCost &C2) const override {
     auto Steps = [](const TargetTransformInfo::LSRCost &C) {
-      return C.AddRecCost + 2 * C.NumBaseAdds;
+      return uint64_t(C.AddRecCost) + 2 * uint64_t(C.NumBaseAdds) +
+             3 * uint64_t(C.NumIVMuls);
     };
-    return std::make_tuple(C1.NumRegs, Steps(C1), C1.NumBaseAdds,
+    auto Regs = [](const TargetTransformInfo::LSRCost &C) {
+      // in 64 bits: LSR's losing cost is ~0u in every field
+      return uint64_t(C.NumRegs) + (C.NumBaseAdds != 0);
+    };
+    return std::make_tuple(Regs(C1), Steps(C1), C1.NumBaseAdds,
                            C1.AddRecCost, C1.NumIVMuls, C1.ScaleCost,
                            C1.ImmCost, C1.SetupCost) <
-           std::make_tuple(C2.NumRegs, Steps(C2), C2.NumBaseAdds,
+           std::make_tuple(Regs(C2), Steps(C2), C2.NumBaseAdds,
                            C2.AddRecCost, C2.NumIVMuls, C2.ScaleCost,
                            C2.ImmCost, C2.SetupCost);
   }
