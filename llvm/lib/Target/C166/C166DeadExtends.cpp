@@ -318,12 +318,18 @@ static bool memIncrementsFolded(MachineFunction &MF,
 
 /// JMP cc_UC to a block that only returns: the return itself (RET, RETS
 /// or RETI; 2 bytes, where JMP takes 4, and no jump at run time).
-static bool returnJumps(MachineFunction &MF, const TargetInstrInfo *TII) {
+/// Before branch relaxation only where the JMP is the block's one
+/// terminator: a conditional branch followed by a return cannot be analyzed,
+/// and branch relaxation needs that for a branch out of range (issue 51).
+static bool returnJumps(MachineFunction &MF, const TargetInstrInfo *TII,
+                        bool AfterRelaxation) {
   bool Changed = false;
   for (MachineBasicBlock &MBB : MF) {
     MachineBasicBlock::iterator T = MBB.getLastNonDebugInstr();
     if (T == MBB.end() || T->getOpcode() != C166::JMP ||
         !T->getOperand(0).isMBB())
+      continue;
+    if (!AfterRelaxation && MBB.getFirstTerminator() != T)
       continue;
     MachineBasicBlock *Dest = T->getOperand(0).getMBB();
     MachineBasicBlock::iterator R = Dest->getFirstNonDebugInstr();
@@ -343,7 +349,7 @@ bool C166DeadExtends::runOnMachineFunction(MachineFunction &MF) {
   const TargetRegisterInfo *TRI = MF.getSubtarget().getRegisterInfo();
   bool Changed = memIncrements(MF, TRI);
   Changed |= memIncrementsFolded(MF, TRI);
-  Changed |= returnJumps(MF, MF.getSubtarget().getInstrInfo());
+  Changed |= returnJumps(MF, MF.getSubtarget().getInstrInfo(), false);
   for (MachineBasicBlock &MBB : MF)
     for (MachineInstr &MI : make_early_inc_range(MBB)) {
       if (MI.getOpcode() != C166::MOVBZ && MI.getOpcode() != C166::MOVBS)
@@ -378,7 +384,7 @@ public:
   C166ReturnJumps() : MachineFunctionPass(ID) {}
   StringRef getPassName() const override { return "C166 jumps to returns"; }
   bool runOnMachineFunction(MachineFunction &MF) override {
-    return returnJumps(MF, MF.getSubtarget().getInstrInfo());
+    return returnJumps(MF, MF.getSubtarget().getInstrInfo(), true);
   }
 };
 } // namespace
