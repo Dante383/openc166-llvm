@@ -101,6 +101,46 @@ void copy2(void) { _putbit(_getbit(XP1IC, 3), CC15IC, 6); }
 // CHECK-NEXT: BSET 0F18EH.6
 void at(void) { *(volatile unsigned *)0xF18E |= 0x40; }
 
+// ZEROS or ONES into an address there: the address is the 16-bit mem operand
+// and ZEROS the reg one, so no EXTR (it would store F11CH's contents).
+// CHECK-LABEL: _atzero?F
+// CHECK-NOT: EXTR
+// CHECK: MOV 0F16CH, ZEROS
+// CHECK-NOT: EXTR
+// CHECK: RETS
+void atzero(void) { *(volatile unsigned *)0xF16C = 0; }
+// CHECK-LABEL: _atones?F
+// CHECK-NOT: EXTR
+// CHECK: MOV 0F16CH, ONES
+// CHECK-NOT: EXTR
+// CHECK: RETS
+void atones(void) { *(volatile unsigned *)0xF16C = 0xFFFF; }
+// CHECK-LABEL: _atinc?F
+// CHECK-NOT: EXTR
+// CHECK: SUB 0F050H, ONES
+// CHECK-NOT: EXTR
+// CHECK: RETS
+void atinc(void) { ++*(volatile unsigned *)0xF050; }
+// CHECK-LABEL: _atbyte?F
+// CHECK-NOT: EXTR
+// CHECK: MOVB 0F16CH, ZEROS
+// CHECK-NOT: EXTR
+// CHECK: RETS
+void atbyte(void) { *(volatile unsigned char *)0xF16C = 0; }
+
+// Nor does it join the sequence of the bits around it.
+// CHECK-LABEL: _atmixed?F
+// CHECK: EXTR #1
+// CHECK-NEXT: BSET 0F16CH.6
+// CHECK-NEXT: MOV 0F16EH, ZEROS
+// CHECK-NEXT: EXTR #1
+// CHECK-NEXT: BCLR 0F178H.7
+void atmixed(void) {
+  *(volatile unsigned *)0xF16C |= 0x40;
+  *(volatile unsigned *)0xF16E = 0;
+  *(volatile unsigned *)0xF178 &= ~0x80u;
+}
+
 // _bfld and _testclear (inline assembly, %E). _bfld writes only the bytes
 // its mask has bits in (issue 46).
 // CHECK-LABEL: _bf?F

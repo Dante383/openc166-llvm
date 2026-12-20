@@ -1082,6 +1082,9 @@ namespace {
 enum class Short {
   None,   // none, or only through 16-bit mem operands
   One,    // one: EXTR before it
+  Named,  // one when it is an SFR's name (MOV PT0, ZEROS is MOV reg, mem); an
+          // address stays the 16-bit mem operand, and ZEROS or ONES is the
+          // reg one, which EXTR would move (MOV 0F16CH, ZEROS: from F11CH)
   Two,    // a bit of it and a PSW or other SFR bit (BMOV x.n, C): EXTR
           // would move the other one too, so it is never made for one
 };
@@ -1092,12 +1095,13 @@ Short shortOperands(const MachineInstr &MI, SmallVectorImpl<unsigned> &Ops) {
   case C166::JNBb:
   case C166::BSETa: case C166::BCLRa: case C166::BMOVNa: case C166::JBa:
   case C166::JNBa:
-  // MOV mem, ZEROS: A166 makes the mem operand the reg one (MOV reg, mem).
-  case C166::MOVaZ: case C166::MOVaO: case C166::MOVBaZ: case C166::MOVBaO:
-  case C166::SUBaO: case C166::ADDaO: case C166::SUBBaO: case C166::ADDBaO:
   case C166::PUTBITr: case C166::PUTBITb: case C166::PUTBITNb:
     Ops.push_back(0);
     return Short::One;
+  case C166::MOVaZ: case C166::MOVaO: case C166::MOVBaZ: case C166::MOVBaO:
+  case C166::SUBaO: case C166::ADDaO: case C166::SUBBaO: case C166::ADDBaO:
+    Ops.push_back(0);
+    return Short::Named;
   case C166::BMOVrb: case C166::BITLD:
     Ops.push_back(1);
     return Short::One;
@@ -1128,6 +1132,8 @@ unsigned extrCount(const MachineInstr &MI) {
   Short S = shortOperands(MI, Ops);
   if (S == Short::None ||
       none_of(Ops, [&](unsigned I) { return extendedOperand(MI.getOperand(I)); }))
+    return 0;
+  if (S == Short::Named && MI.getOperand(Ops[0]).isImm())
     return 0;
   if (S == Short::Two)
     report_fatal_error("C166: an extended SFR bit with another SFR bit in "
